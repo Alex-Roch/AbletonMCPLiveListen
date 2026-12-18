@@ -11,7 +11,7 @@ from listening import Range, require, save, excerpt, ready, digest
 from mcp.server.mcpserver.exceptions import ToolError
 
 SONG = "file_path tempo signature_numerator signature_denominator is_playing record_mode session_record session_automation_record arrangement_overdub punch_in punch_out back_to_arranger loop loop_start loop_length current_song_time start_time metronome"
-TRACK = "name mute solo arm implicit_arm can_be_armed current_monitoring_state input_routing_type input_routing_channel output_routing_type output_routing_channel"
+TRACK = "name is_foldable mute solo arm implicit_arm can_be_armed current_monitoring_state input_routing_type input_routing_channel output_routing_type output_routing_channel"
 CLIP = "name start_time end_time start_marker end_marker loop_start loop_end looping is_midi_clip muted is_recording"
 VIEW = "selected_track selected_scene highlighted_clip_slot detail_clip"
 
@@ -231,7 +231,12 @@ class Bridge:
             t["devices"] = self.get(p + " devices", "name class_name is_active")
             t["sends"] = self.get(p + " mixer_device sends", "name value")
             if t in state["tracks"]:
-                t["clips"] = self.get(p + " arrangement_clips", CLIP)
+                # Live rejects arrangement_clips on group tracks.
+                t["clips"] = (
+                    []
+                    if t.get("is_foldable") is True
+                    else self.get(p + " arrangement_clips", CLIP)
+                )
         return state
 
     def fingerprint(self, target=None, *, expected_view=None):

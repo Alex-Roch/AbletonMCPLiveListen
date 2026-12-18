@@ -1,5 +1,21 @@
 # Glass Steps • listening log
 
+## Existing device automation • Turn
+
+Windows, Live 12.4 Suite, 120 BPM, 4/4. I heard the eight-bar source, three stereo A/B pairs and the full result including the two-second tail. The bass and rim keep the pulse under short keys and a rounded answering line. The goal was to recover the downbeat cleanly without losing the reply at the end of bar six.
+
+| Pair and bars | Musical result | Decision | A / B capture | B minus A RMS | Last raw block to decision |
+| --- | --- | --- | ---: | ---: | ---: |
+| 01 • 6–7 | Lower existing Utility Output to 0.02 linear. The chord returns crisply, but the gap over the rim sounds hollow. | Revert, high confidence | 8.10 / 8.28 s | −0.053 dB | 104.68 s |
+| 02 • 6–7 | Delay the dip and keep the floor at 0.34. Lift to 0.52 just before unity. The last low note is easier to follow into the chord. Confirmed on a repeated short comparison. | Keep, medium confidence | 8.16 / 8.33 s | +0.022 dB | 40.40 s |
+| 03 • 7–8 | Move existing Reverb Dry/Wet from 24% up to 74% and back. The D speaks clearly, then falls behind the final keys. Rechecked at matched RMS. | Keep, medium confidence | 8.11 / 8.30 s | −0.037 dB | 40.33 s |
+
+**Verification** All three pairs aligned at zero frames. After rejecting 01, I reopened the saved baseline. The SHA-256 of the entire file and the digest of its automation envelopes matched. The active Utility automation and parameter value were restored. The new recording of bars 6–7 matched the earlier one exactly across 176,400 decoded stereo frames. This comparison spans a Live restart. The WAV headers differed. The time to decision includes GUI switches, replays and verification. It is not isolated inference latency.
+
+The original real-time return landed at beat 24.2709296, about 135.46 ms late. The existing-device version returned at beat 24. Live's own saved files preserved all seven accepted gain points and all six Reverb points at their requested times. The maximum measured stored timing error was 0 ms for these events. The gain envelope survived the Reverb edit unchanged. Playback sampling confirmed movement on both controls. These checks do not measure the latency of a speaker or internal device smoothing.
+
+**Full review** The final pickup is quieter without disappearing. The next downbeat lands cleanly and the last phrase fades back with a brief room tail. Final capture 20.15 s, peak 0.386, no full-scale samples. An independent Codex thread discovered 22 tools, confirmed the active envelopes and returned a byte-identical listening block. The operator filter controls were discovered in Live. The musical write tests used Utility Output and Reverb Dry/Wet.
+
 ## Turn • existing MIDI and Arrangement automation
 
 Live 12.4 Suite, 120 BPM, 4/4. A new saved copy of Porcelain. I listened to the eight-bar opening, all four pairs, and the full result with its two-second tail through native stereo WAV blocks. The clipped keys and rim leave just enough room for the rounded answer. I wanted the ending to develop without adding another part.

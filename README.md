@@ -9,7 +9,7 @@ A Windows Python companion for Codex and Ableton Live 12.4. Listen to the stereo
 1. Leave Live stopped with the source open. Use `remix_status` and `inspect_set(devices=true)`. Call `new_destination`. Save As in Live to the returned path, including the filename. Live can create its own Project directory under the reservation. Check `remix_status` again. Require the exact session and `protected=false`. Start a new reservation for each new version.
 2. `listen(session,bar=1,bars=8,pre=1,tail=0)` captures Main via Resampling. Use `hear` with the take ID immediately above the `audio` directory, at offsets 0, 4, 8 … seconds. Each reply carries up to four seconds of stereo PCM at 24 kHz. If the client presents only text, use a short manual attachment or report measurements only. No extra audio service or paid API adapter is enabled.
 3. Use one `try_*` operation. Each produces fresh A/B recordings, exact ranges, signal checks and a ticket. Use `hear` for both, including any relevant approach and landing. Use raw `range.wav` to judge dynamics. For tone, both `matched-A.wav` and `matched-B.wav` live in take B. These use equal RMS and preserve the raw levels separately.
-4. Submit `decision(session,ticket,choice,heard,confidence)`. Choose `keep`, `refine` or `revert`. The last two restore the earlier version. Replay ambiguous comparisons or retain A. A pending pair blocks further auditions. `rollback` can recover a verified edit while the same Set and object IDs are still live. Do not reopen a Set mid-audition.
+4. Submit `decision(session,ticket,choice,heard,confidence)`. Choose `keep`, `refine` or `revert`. The last two restore the earlier version. Replay ambiguous comparisons or retain A. A pending pair blocks further auditions. `rollback` can recover a verified edit while the same Set and object IDs are still live. Stay in the same open Set except when following the saved-version workflow below.
 5. After several changes hear 8–16 bars again. Review longer arrangements in sections. Save only the verified copy. Keep original media available or use Collect All and Save on the copy for a portable project.
 
 ## Edits
@@ -22,6 +22,10 @@ Track, device, parameter and Arrangement clip indices start at zero. Bars start 
 | `try_midi` | `track`, `name`, `notes`. Create a clip covering exactly the audition bars in an empty Arrangement gap on a MIDI track with audio output. |
 | `try_edit_notes` | `track`, `clip`, `changes`. Patch notes by ID in an existing MIDI clip. Read `clip_notes` before choosing the notes. |
 | `try_automation` | `track`, `name`, `points`. Record a new editable Utility Balance or Output envelope on an existing track with audio output. |
+| `automation_targets` | Read saved targets for an existing device, including parameter index, units, bounds, automated state and Set hash. |
+| `stage_device_automation` | Capture A and write breakpoints on an existing device in a new sibling Set. |
+| `compare_device_automation` | After opening the returned Set, capture B and verify the selected parameter and stored event times. |
+| `device_automation_timing` | Recheck the saved breakpoints after accepting and saving in Live. |
 | `try_effect` | `track`, `effect`. Append a built-in audio effect. |
 | `device_parameters` | Read only. Supply `track` and `device`. Inspect raw ranges, parameter names and automation state. |
 | `try_parameter` | `track`, `device`, `parameter`, exact `name` and raw `value`. One enabled, unautomated top-level control at a time. |
@@ -47,7 +51,24 @@ Example `changes` for the demonstration clip, after checking IDs
  {"note_id":10,"pitch":74,"start_time":13.25,"duration":0.78,"velocity":79}]
 ```
 
-### Writing Arrangement automation
+### Beat-accurate breakpoints on existing devices
+
+Supported top-level controls include Utility Output and Balance, Reverb Dry/Wet, Predelay, Decay Time, Room Size and Stereo Image, and Operator Filter Freq and Filter Res. The bridge uses an explicit mapping to saved XML fields. It does not guess mappings for other devices or third-party plug-ins.
+
+Save the verified working copy in Live before staging an idea. This path reads the saved Live 12.4 XML. Unsaved changes cannot be inferred from it. Each audition creates a new `Automation-…als` beside the saved working copy, sharing its project media. The original and baseline files are never rewritten by the companion. Keep a single controller active and allow time for the Set and plug-ins to reload. Opening a version clears Live’s undo history.
+
+1. Run `automation_targets(session, track, device)`. Choose an enabled control. Use the returned `set_sha`, index as `parameter`, exact `name` and **stored units**. For example, existing Utility Output is linear amplitude with 1 at unity. Reverb Dry/Wet uses a fraction. Inspect the bounds for each supported control. The displayed list includes the first 256 events. A negative sentinel encodes the initial value.
+2. Call `stage_device_automation` with that data, `session`, `track`, `device`, `bar`, `bars`, `intent` and `points`. Specify 2–256 linear points in quarter notes from the start of the audition. Match the previous value at each edge. Space points by at least 1/960 beat. Curved targets and ambiguous boundary steps are refused. Unrelated lanes stay in the version. A gain example over two bars of 4/4 follows.
+
+```json
+[{"time":0,"value":1},{"time":2.125,"value":1},{"time":2.5,"value":0.34},
+ {"time":3.25,"value":0.34},{"time":3.875,"value":0.52},{"time":4,"value":1},{"time":8,"value":1}]
+```
+
+3. Open the exact `open_in_live` file in Live. This file switch is a GUI step. The temporary recorder may mark the Set dirty. Preserve unrelated work and never discard unknown edits. Verify `remix_status` and run `compare_device_automation(session,ticket)`. Listen to both recordings via `hear`. The timing report describes the stored envelope. It cannot establish audio-device latency or plug-in smoothing.
+4. To keep B, call `decision` while B is open, then save B in Live and check `device_automation_timing(session,ticket)`. To reject B, reopen the returned `baseline` file and call `decision` with `revert` or `refine`. A result with `complete=false` needs the specified file switch and a retry. Rollback verifies the complete baseline file, its envelope data and the active parameter. The rejected file stays local. A changed baseline invalidates the comparison.
+
+### Recording a new Utility envelope in real time
 
 Leave the transport stopped, all tracks disarmed and controllers idle. Choose `Balance` (−1 left through +1 right) or `Output` (−1 through 0, raw attenuation). Use 3–64 points in quarter notes **from the audition start**. Start and end at neutral at the exact range boundaries. Allow at least 200 ms per segment. Include a neutral lead-in and landing for timing margin. For example, over two 4/4 bars use `name="Output"` and these `points`
 

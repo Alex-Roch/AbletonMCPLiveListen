@@ -34,6 +34,7 @@ from cycle import audition, decide
 from groove import build
 import checks
 import edits
+import versions
 from pydantic import BaseModel, ConfigDict, Field
 
 RUNS = Path(os.getenv("GLASS_STEPS_RUNS", str(WORK / "sessions")))
@@ -91,7 +92,7 @@ def bind(b, session):
     candidates = [p for p in paths if p.is_file() and p.resolve() == p]
     require(len(candidates) == 1, "Save As to the reserved destination first")
     b.folder = parent / "evidence"
-    b.expected = candidates[0]
+    b.expected = versions.recognize(b.folder, candidates[0], path_for(b.song()))
     check_copy(b.song(), b.expected)
     if record.get("source"):
         original = Path(record["source"])
@@ -123,6 +124,8 @@ app = MCPServer(
         "Listen first in context using listen then hear in 4-second blocks. "
         "Use clip_notes then try_edit_notes for existing phrases, try_instrument for a new voice, try_midi for an empty gap, try_effect or "
         "device_parameters then try_parameter. Use try_automation for a new Utility envelope. "
+        "For existing devices, save the copy first. Call automation_targets and stage_device_automation, "
+        "open the returned Set, then compare_device_automation. Keep there or reopen the baseline to revert. "
         "Hear both takes and call decision before the next idea. "
         "Revert ambiguous edits. "
         "Report measurements only unless actual audio reached you. Save only the verified remix copy."
@@ -417,12 +420,71 @@ async def try_parameter(
     )
 
 
+class Breakpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    time: float = Field(ge=0)
+    value: float
+
+
+@app.tool()
+async def automation_targets(session: str, track: int, device: int) -> dict:
+    """Read supported parameter indices and stored units, absolute envelope beats and SHA. Save the working copy first."""
+    async with lock:
+        return versions.targets(bind(live(), session), track, device)
+
+
+@app.tool()
+async def stage_device_automation(
+    session: str,
+    track: int,
+    device: int,
+    parameter: int,
+    name: str,
+    points: list[Breakpoint],
+    bar: int,
+    bars: int,
+    intent: str,
+    set_sha: str,
+) -> dict:
+    """Capture A and write a new sibling Set. Use automation_targets units, time in quarter notes from audition start. Match both edges. Open returned file in Live then compare_device_automation."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish previous decision first")
+        spec = dict(
+            kind="device_automation",
+            track=track,
+            device=device,
+            parameter=parameter,
+            name=name,
+            points=[p.model_dump() for p in points],
+        )
+        return await versions.stage(b, spec, bar, bars, intent, set_sha)
+
+
+@app.tool()
+async def compare_device_automation(session: str, ticket: str) -> dict:
+    """Capture B in the staged Set. Hear both versions, keep on B or reopen A before reverting."""
+    async with lock:
+        return await versions.audition(bind(live(), session), ticket)
+
+
+@app.tool()
+async def device_automation_timing(session: str, ticket: str) -> dict:
+    """Read saved envelope point errors in milliseconds. Call after keeping and saving the version in Live."""
+    async with lock:
+        b = bind(live(), session)
+        return versions.timing(b, versions.load(versions.file(b, ticket, "stage")))
+
+
 def pending(b):
-    return [
-        p.name.split("-")[0]
-        for p in b.folder.glob("*-pair.json")
-        if not p.with_name(p.name.replace("-pair", "-decision")).exists()
-    ]
+    return sorted(
+        {
+            p.name.split("-")[0]
+            for suffix in ("pair", "stage")
+            for p in b.folder.glob("*-" + suffix + ".json")
+            if not p.with_name(p.name.replace("-" + suffix, "-decision")).exists()
+        }
+    )
 
 
 @app.tool()
@@ -431,7 +493,10 @@ async def decision(
 ) -> dict:
     """Log keep, refine or revert. Refine and revert restore the earlier version."""
     async with lock:
-        return decide(bind(live(), session), ticket, choice, heard, confidence)
+        b = bind(live(), session)
+        if versions.file(b, ticket, "stage").exists():
+            return versions.finish(b, ticket, choice, heard, confidence)
+        return decide(b, ticket, choice, heard, confidence)
 
 
 @app.tool()
@@ -439,6 +504,10 @@ async def rollback(session: str, ticket: str) -> dict:
     """Revert a pending audition or a verified prior edit in the same open Set. Refuses conflicts."""
     async with lock:
         b = bind(live(), session)
+        if versions.file(b, ticket, "stage").exists():
+            return versions.finish(
+                b, ticket, "revert", "Earlier version retained.", "unrated"
+            )
         if ticket in pending(b):
             return decide(
                 b,

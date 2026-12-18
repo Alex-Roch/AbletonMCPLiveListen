@@ -224,6 +224,10 @@ def test_stdio():
                     "try_parameter",
                     "try_edit_notes",
                     "try_automation",
+                    "automation_targets",
+                    "stage_device_automation",
+                    "compare_device_automation",
+                    "device_automation_timing",
                 } <= names
                 assert not {"lom_set_property", "run_batch", "undo"} & names
 
