@@ -7,6 +7,8 @@ from listening import require
 FIELDS = {
     "pitch": (0, 127),
     "velocity": (1, 127),
+    "velocity_deviation": (-127, 127),
+    "release_velocity": (0, 127),
     "start_time": (0, 1e8),
     "duration": (1 / 960, 1e8),
     "probability": (0, 1),
@@ -62,6 +64,7 @@ def plan(before, changes, span):
         )
         seen.add(i)
         n = by_id[i]
+        require(fields <= n.keys(), "Live did not report the requested field")
         require(any(abs(n[k] - patch[k]) > EPS for k in fields), "Unchanged note")
         for k in fields:
             lo, hi = FIELDS[k]
@@ -94,6 +97,30 @@ def plan(before, changes, span):
                     "Overlapping notes of the same pitch",
                 )
     return result
+
+
+def ramp(before, ids, first, last):
+    chosen = sorted(
+        (n for n in before["notes"] if n["note_id"] in ids),
+        key=lambda n: n["start_time"],
+    )
+    require(
+        2 <= len(ids) <= 128
+        and len(chosen) == len(ids) == len(set(ids))
+        and all(type(v) is int and 1 <= v <= 127 for v in (first, last))
+        and all(not n["mute"] for n in chosen),
+        "Select 2–128 distinct sounding notes and velocities 1–127",
+    )
+    start = chosen[0]["start_time"]
+    duration = chosen[-1]["start_time"] - start
+    require(duration > 0, "Select at least two different onsets")
+    changes = []
+    for n in chosen:
+        value = round(first + (last - first) * (n["start_time"] - start) / duration)
+        if value != n["velocity"]:
+            changes.append(dict(note_id=n["note_id"], velocity=value))
+    require(changes, "Ramp already in place")
+    return changes
 
 
 def read(b, tx):

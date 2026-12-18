@@ -77,3 +77,18 @@ I used a new saved copy of the eight-bar study in Live 12.4 Suite. I listened to
 | rimboost • 3–4 | Automate the newly exposed Output Level to accent beat four in bar four. The additional landing comparison across bars 4–5 made the pickup harder to follow. | Revert, medium | +0.074 dB | 8.10 / 8.14 s | 63.71 s |
 
 Both VST3 instances initially exposed only Device On. I operated Live Configure and the actual plug-in editors through computer-use. The MCP bridge verified the added control on each instance. The six staged Pro-Q points had zero stored timing error and the parameter moved during playback. Reopening the earlier version restored the full envelope hash and fixed trim. The first Serum comparison and subsequent track rollback revealed a Detail View selection mismatch. Restoring the track before the clip, retrying the capture and verifying the already-removed track resolved it. The initial Windows recording read was retried after the file lock cleared.
+
+## MIDI expression
+
+Live 12.4 Suite, 120 BPM. I heard the eight-bar source and six two-bar stereo comparisons on the saved working copy. All pairs aligned at zero measured lag. The local WAV pairs use the prefixes below. Decision delay includes replay and any switch back to the baseline.
+
+| Pair and bars | Edit and listening result | Decision | RMS change | A / B capture | Decision delay |
+| --- | --- | --- | ---: | ---: | ---: |
+| vel • 3–4 | Build the backbeat from 70 to 112. First hit felt weak against the bass. | Revert, medium | −0.124 dB | 8.27 / 8.30 s | 12.94 s |
+| wheel • 1–2 | Scoop the first high Glass pickup from −35% toward center. The following note landed cleanly. | Keep, medium | +0.001 dB | 6.05 / 6.11 s | 16.23 s |
+| poly • 1–2 | Lift only the top A of chord two by two semitones. Slight wavering, no clear benefit. | Revert, low | −0.014 dB | 6.14 / 6.06 s | 28.08 s |
+| touch • 1–2 | Try release velocity 34 with velocity deviation −25. No clear improvement to the release. | Revert, low | −0.043 dB | 6.10 / 6.01 s | 14.15 s |
+| press • 1–2 | Test a pressure swell on Porcelain. No audible response. | Revert, high | 0 dB | 6.06 / 6.11 s | 22.93 s |
+| slide • 1–2 | Test slide on the upper chord tone. No change in color. | Revert, high | 0 dB | 6.17 / 6.16 s | 46.53 s |
+
+Live opened all candidates. Pressure and slide had unity correlation on these patches, so audible modulation remains unverified. The saved bend survived reopening and all five rollbacks passed. A fresh Codex thread discovered 31 tools, read all four bend points and retrieved a byte-identical audio block.

@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 import uuid
 import envelopes as env
+import expression
 from edits import parameters
 from listening import Range, compare, require, save
 
@@ -239,11 +240,16 @@ async def stage(b, spec, bar, bars, intent, expected_sha):
     span = Range(
         bar, bars, s["tempo"], (s["signature_numerator"], s["signature_denominator"])
     )
-    meta, p = control(b, spec)
-    if "original" in meta:
-        spec = dict(spec, original=meta["original"])
     raw, tree = env.read(b.expected)
-    updated, _ = env.patch(raw, tree, spec, span)
+    midi = spec.get("kind") == "expression"
+    if midi:
+        meta, p = expression.check(b, tree, spec), None
+        updated = expression.patch(raw, tree, spec, span)
+    else:
+        meta, p = control(b, spec)
+        if "original" in meta:
+            spec = dict(spec, original=meta["original"])
+        updated, _ = env.patch(raw, tree, spec, span)
     token = uuid.uuid4().hex
     version = candidate(b.expected.parent, token)
     state = b.fingerprint()
@@ -277,11 +283,12 @@ async def stage(b, spec, bar, bars, intent, expected_sha):
         open_in_live=str(version),
         baseline=str(b.expected),
         a=a,
-        next_step="Open this version in Live. Preserve any unrelated unsaved work. Then call compare_device_automation.",
+        next_step="Open this version in Live. Preserve any unrelated unsaved work. Then call "
+        + ("compare_expression" if midi else "compare_device_automation"),
     )
 
 
-async def audition(b, ticket):
+async def audition(b, ticket, midi=False):
     tx = load(file(b, ticket, "stage"))
     require(
         b.expected == Path(tx["version"])
@@ -291,11 +298,18 @@ async def audition(b, ticket):
         "Open the unchanged staged version first",
     )
     spec = tx["edit"]
-    meta, p = control(b, spec)
-    check_identity(meta, tx["prior"])
+    require(
+        midi == (spec.get("kind") == "expression"), "Use the matching comparison tool"
+    )
+    if midi:
+        meta = expression.check(b, env.read(b.expected)[1], spec)
+        require(meta["notes"] == tx["prior"]["notes"], "MIDI changed on reload")
+    else:
+        meta, p = control(b, spec)
+        check_identity(meta, tx["prior"])
     state = b.fingerprint()
     samples = []
-    b.observe_lane = (p["$id"], samples)
+    b.observe_lane = None if midi else (p["$id"], samples)
     try:
         take = await b.capture(tx["bar"], tx["bars"], 1, 0)
     finally:
@@ -305,7 +319,10 @@ async def audition(b, ticket):
         "Version changed",
     )
     require(
-        len(samples) >= 2 and all(x[0] < y[0] for x, y in zip(samples, samples[1:])),
+        midi
+        or (
+            len(samples) >= 2 and all(x[0] < y[0] for x, y in zip(samples, samples[1:]))
+        ),
         "Playback unverified",
     )
     if "plugin" in meta:
@@ -316,7 +333,7 @@ async def audition(b, ticket):
         bar=tx["bar"],
         bars=tx["bars"],
         intent=tx["intent"],
-        stored_timing=timing(b, tx),
+        stored_timing=None if midi else timing(b, tx),
         base=tx["base"],
         version=tx["version"],
         a=tx["a"],
@@ -351,7 +368,10 @@ def finish(b, ticket, choice, heard, confidence):
             and b.fingerprint() == pair["state"],
             "Recheck the comparison before keeping",
         )
-        control(b, tx["edit"])
+        if tx["edit"].get("kind") == "expression":
+            expression.check(b, env.read(b.expected)[1], tx["edit"])
+        else:
+            control(b, tx["edit"])
         rollback = None
     else:
         if b.expected != Path(tx["base"]):
@@ -360,11 +380,15 @@ def finish(b, ticket, choice, heard, confidence):
                 open_in_live=tx["base"],
                 next_step="Reopen baseline and retry the same decision to verify rollback",
             )
-        meta, p = control(b, tx["edit"])
+        midi = tx["edit"].get("kind") == "expression"
+        if midi:
+            meta = expression.check(b, env.read(b.expected)[1], tx["edit"])
+        else:
+            meta, p = control(b, tx["edit"])
         require(
             env.lane_hash(env.read(b.expected)[1]) == tx["lanes"]
             and meta == tx["prior"]
-            and abs(tx["source_control"]["value"] - p["value"]) < 1e-5,
+            and (midi or abs(tx["source_control"]["value"] - p["value"]) < 1e-5),
             "Baseline envelopes or playback value changed",
         )
         rollback = dict(

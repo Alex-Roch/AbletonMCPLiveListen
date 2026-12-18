@@ -21,6 +21,10 @@ Track, device, parameter and Arrangement clip indices start at zero. Bars start 
 | `try_instrument` | `instrument`, `name`, `notes`. Add a new MIDI track, set its fader to 0.62 raw, insert a built-in instrument and write a phrase. |
 | `try_midi` | `track`, `name`, `notes`. Create a clip covering exactly the audition bars in an empty Arrangement gap on a MIDI track with audio output. |
 | `try_edit_notes` | `track`, `clip`, `changes`. Patch notes by ID in an existing MIDI clip. Read `clip_notes` before choosing the notes. |
+| `try_velocity_ramp` | Supply `track`, `clip`, `note_ids`, `first` and `last`. Interpolate velocity by onset time between 1 and 127. Simultaneous notes get the same value. |
+| `expression_targets` | On a saved working copy, read MIDI notes, clip bend, occupied MPE lanes, stored curve points and the Set hash. |
+| `stage_expression` | Capture A and add one new pitch bend or per-note expression curve to a sibling Set. |
+| `compare_expression` | After opening that version, verify the MIDI and capture B. Hear both takes and call `decision`. |
 | `try_automation` | `track`, `name`, `points`. Record a new editable Utility Balance or Output envelope on an existing track with audio output. |
 | `automation_targets` | Read saved targets for an existing device, including parameter index, units, bounds, automated state and Set hash. |
 | `stage_device_automation` | Capture A and write breakpoints on an existing device in a new sibling Set. |
@@ -55,6 +59,23 @@ Example `changes` for the demonstration clip, after checking IDs
 [{"note_id":9,"start_time":12.55,"duration":0.46,"velocity":76},
  {"note_id":10,"pitch":74,"start_time":13.25,"duration":0.78,"velocity":79}]
 ```
+
+### MIDI dynamics and expression
+
+For an individual touch, `try_edit_notes` supports `velocity` (1–127), `release_velocity` (0–127) and signed `velocity_deviation` (−127 to 127). Deviation allows playback variation, so listen more than once before attributing a difference to velocity. Use `clip_notes` for current note IDs. Keep the same Set open for direct edits and rollback.
+
+For curves, save the verified working copy and call `expression_targets(session,track,clip)`. Choose an untrimmed, single-pass Arrangement MIDI clip. Pass the returned `set_sha` to `stage_expression` along with session, track, clip, dimension, points, bar, bars and intent. Each point has `time` in quarter notes and `value`. Use 2–256 linear points spaced at least 1/960 beat apart.
+
+| Dimension | Timing and target | Values |
+| --- | --- | --- |
+| bend | Clip-relative, omit note_id. Affects all sounding notes. | −1 to +1 of instrument bend range. Start and end at zero. |
+| pitch | Note-relative, supply note_id. | Semitones assuming ±48 MPE range. Start and end at zero. |
+| pressure | Note-relative, supply note_id. | 0–1 mapped to 0–127. |
+| slide | Note-relative, supply note_id. | 0–1 mapped to CC74 values 0–127. |
+
+Start per-note curves at offset zero and include the entire note in the audition. Existing lanes are protected. Only the selected clip's envelope or per-note list is rewritten. The bridge uses the Live 12.4 Set format because the pinned note writer exposes no curve fields. Pitch encoding was cross-checked against [expressive-liveset](https://github.com/swwallowws/expressive-liveset) and local Live files. No additional runtime dependency is needed.
+
+Open the exact returned Set, then call `compare_expression(session,ticket)`. Listen before deciding. Keep in B and save, or reopen A before reverting. Read `expression_targets` again after saving to check stored positions. Readback shows up to 256 points per lane. It does not measure instrument response. Pressure and slide need an instrument and preset that use those dimensions. The bridge leaves mappings and bend ranges alone.
 
 ### Loading a plug-in and exposing a hidden control
 

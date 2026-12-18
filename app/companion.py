@@ -35,8 +35,10 @@ from cycle import audition, decide
 from groove import build
 import checks
 import edits
+import note_edits
 import plugins
 import versions
+import expression
 from pydantic import BaseModel, ConfigDict, Field
 
 RUNS = Path(os.getenv("GLASS_STEPS_RUNS", str(WORK / "sessions")))
@@ -126,6 +128,7 @@ app = MCPServer(
         "Listen first in context using listen then hear in 4-second blocks. "
         "Use clip_notes then try_edit_notes for existing phrases, try_instrument for a new voice, try_midi for an empty gap, try_effect or "
         "device_parameters then try_parameter. Use try_automation for a new Utility envelope. "
+        "Use try_velocity_ramp for dynamic shaping. For pitch bends and MPE, save the copy, read expression_targets, stage_expression, open that version and compare_expression. "
         "Prefer favorite_devices candidates. Use plugin_search and try_plugin for installed VSTs. "
         "For a hidden knob on a new device use configure=True, interact with Configure via the UI then complete_plugin. "
         "On existing instances compare device_parameters before and after Configure, restoring the original knob position before a trial. "
@@ -306,9 +309,37 @@ class NotePatch(BaseModel):
     note_id: int = Field(ge=0, strict=True)
     pitch: int | None = Field(default=None, ge=0, le=127, strict=True)
     velocity: int | None = Field(default=None, ge=1, le=127, strict=True)
+    velocity_deviation: int | None = Field(default=None, ge=-127, le=127, strict=True)
+    release_velocity: int | None = Field(default=None, ge=0, le=127, strict=True)
     start_time: float | None = Field(default=None, ge=0)
     duration: float | None = Field(default=None, gt=0)
     probability: float | None = Field(default=None, ge=0, le=1)
+
+
+@app.tool()
+async def try_velocity_ramp(
+    session: str,
+    track: int,
+    clip: int,
+    note_ids: list[int],
+    first: int,
+    last: int,
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Audition a time-linear velocity ramp between selected note onsets. Use clip_notes IDs. Simultaneous notes receive the same velocity."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish previous audition")
+        changes = note_edits.ramp(b.notes(track, clip), note_ids, first, last)
+        return await edits.audition_edit(
+            b,
+            dict(kind="notes", track=track, clip=clip, changes=changes),
+            bar,
+            bars,
+            intent,
+        )
 
 
 @app.tool()
@@ -321,7 +352,7 @@ async def try_edit_notes(
     bars: int,
     intent: str,
 ) -> dict:
-    """Modify existing Arrangement notes by note_id from clip_notes. Include only fields to change. Times in quarter notes from clip start. Use a single-pass clip and cover both old and new notes. Hear A/B then decide."""
+    """Modify existing Arrangement notes by note_id from clip_notes. Supports velocity, release_velocity, signed velocity_deviation and probability. Times in quarter notes from clip start. Use a single-pass clip and cover both old and new notes. Hear A/B then decide."""
     return await new_edit(
         session,
         bar,
@@ -531,6 +562,60 @@ class Breakpoint(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     time: float = Field(ge=0)
     value: float
+
+
+@app.tool()
+async def expression_targets(session: str, track: int, clip: int) -> dict:
+    """Read saved MIDI clip, occupied MPE lanes and hash. Save the verified copy first."""
+    async with lock:
+        b = bind(live(), session)
+        sha = versions.sha(b.expected)
+        tree = versions.env.read(b.expected)[1]
+        meta = expression.check(b, tree, dict(track=track, clip=clip))
+        meta["curves"] = expression.curves(tree, track, clip)
+        require(sha == versions.sha(b.expected), "Saved Set changed")
+        return dict(**meta, set_sha=sha)
+
+
+@app.tool()
+async def stage_expression(
+    session: str,
+    track: int,
+    clip: int,
+    dimension: str,
+    points: list[Breakpoint],
+    bar: int,
+    bars: int,
+    intent: str,
+    set_sha: str,
+    note_id: int | None = None,
+) -> dict:
+    """New lane in a sibling Set. bend is clip-relative in beats, values -1..1. For MPE use note_id and note-relative beats from zero. pitch is semitones at ±48 range, pressure and slide are 0..1. Center pitch at both ends. Open returned version then compare_expression."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish prior decision")
+        return await versions.stage(
+            b,
+            dict(
+                kind="expression",
+                track=track,
+                clip=clip,
+                dimension=dimension,
+                note_id=note_id,
+                points=[p.model_dump() for p in points],
+            ),
+            bar,
+            bars,
+            intent,
+            set_sha,
+        )
+
+
+@app.tool()
+async def compare_expression(session: str, ticket: str) -> dict:
+    """Verify saved MIDI, capture B and compare with A. Listen to both before decision."""
+    async with lock:
+        return await versions.audition(bind(live(), session), ticket, midi=True)
 
 
 @app.tool()
