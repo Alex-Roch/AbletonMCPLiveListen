@@ -1,0 +1,483 @@
+"""One authenticated upstream client shared by inspection, edits and captures."""
+
+import json
+import time
+import uuid
+from pathlib import Path
+import anyio
+from mcp.server.mcpserver import MCPServer
+from MCP_Server import connection, extended_tools, journal
+from listening import Range, require, save, excerpt, ready, digest
+from mcp.server.mcpserver.exceptions import ToolError
+
+SONG = "file_path tempo signature_numerator signature_denominator is_playing record_mode session_record session_automation_record arrangement_overdub punch_in punch_out back_to_arranger loop loop_start loop_length current_song_time start_time metronome"
+TRACK = "name mute solo arm implicit_arm can_be_armed current_monitoring_state input_routing_type input_routing_channel output_routing_type output_routing_channel"
+CLIP = "name start_time end_time start_marker end_marker loop_start loop_end looping is_midi_clip muted is_recording"
+VIEW = "selected_track selected_scene highlighted_clip_slot detail_clip"
+
+
+def idle(s):
+    for key in "is_playing record_mode session_record back_to_arranger punch_in punch_out".split():
+        require(s.get(key) is False, "Stop first and check " + key)
+
+
+def path_for(s):
+    p = s.get("file_path")
+    require(
+        isinstance(p, str) and p and Path(p).is_absolute(), "Unsaved or unknown Set"
+    )
+    path = Path(p).resolve(strict=True)
+    require(
+        path.suffix.lower() == ".als" and path.is_file(), "Expected an existing Set"
+    )
+    return path
+
+
+def check_copy(s, expected):
+    idle(s)
+    require(
+        expected is not None
+        and path_for(s) == expected
+        and expected.stat().st_nlink == 1,
+        "Wrong live_set.file_path or hard link. Open the designated saved copy.",
+    )
+
+
+def stable(v):
+    if isinstance(v, dict):
+        return {
+            k: stable(x)
+            for k, x in v.items()
+            if k != "$id" or v.get("$type") not in ("RoutingType", "RoutingChannel")
+        }
+    if isinstance(v, list):
+        return list(map(stable, v))
+    return v
+
+
+class Bridge:
+    def __init__(self, folder=None, expected=None):
+        self.folder = folder
+        self.expected = expected
+        self.taking = False
+        require(
+            connection.session_token(), "Start the matching authenticated Remote Script"
+        )
+        self.client = connection.AbletonConnection("127.0.0.1", connection.live_port())
+        require(self.client.connect(), self.client.last_error or "Bridge unavailable")
+        if (
+            self.client.protocol != 2
+            or (self.client.script_info or {}).get("script_version") != "2.2.0"
+        ):
+            self.close()
+            raise RuntimeError("Unexpected protocol or Remote Script")
+        self.inner = MCPServer("pinned-live")
+        extended_tools.register(self.inner, lambda: self)
+
+    def close(self):
+        self.client.disconnect()
+
+    def get(self, path, properties):
+        result = self.client.send_command(
+            "lom_get", dict(path=path, properties=properties.split())
+        )
+        if "items" in result:
+            require(
+                result["length"] == len(result["items"]),
+                "Incomplete Live list at " + path,
+            )
+            return result["items"]
+        return result
+
+    def song(self):
+        return self.get("live_set", SONG)
+
+    def send_command(self, kind, params, **kwargs):
+        """Intercept the pinned server's commands without forking the Remote Script."""
+        require(
+            self.client.sock is not None,
+            "Lost Live connection. Inspect before retrying.",
+        )
+        steps = (
+            params.get("commands", [])
+            if kind == "batch"
+            else [dict(type=kind, params=params)]
+        )
+        creating = starting = False
+        if not journal.is_read_only(kind, params):
+            s = self.song()
+            if self.taking:
+                require(
+                    path_for(s) == self.expected and s["$id"] == self.song_id,
+                    "Set changed",
+                )
+                creating = any(
+                    x["params"].get("method") == "create_audio_track" for x in steps
+                )
+                starting = any(
+                    x["params"].get("method") == "start_playing" for x in steps
+                )
+                if not self.owns_transport:
+                    # Upstream would otherwise stop a transport started after preflight.
+                    idle(s)
+                    require(
+                        not any(
+                            x["params"].get("method") == "stop_playing" for x in steps
+                        ),
+                        "No owned transport to stop",
+                    )
+                else:
+                    require(
+                        s.get("session_record") is False,
+                        "Session recording in progress",
+                    )
+                if creating:
+                    idle(s)
+                    require(not self.temp, "Unexpected second recorder")
+                    params = dict(params, stop_on_error=True)
+                if starting:
+                    tracks = self.get("live_set tracks", TRACK)
+                    mine = [t for t in tracks if t["$id"] in self.temp]
+                    require(
+                        len(mine) == 1
+                        and mine[0]["arm"] is True
+                        and mine[0]["input_routing_type"].get("display_name")
+                        == "Resampling"
+                        and mine[0]["current_monitoring_state"] == 2,
+                        "Unsafe recording input",
+                    )
+                    for t in tracks:
+                        if t["$id"] not in self.temp and t["can_be_armed"] is not False:
+                            require(
+                                t["arm"] is False and t["implicit_arm"] is False,
+                                "Other track armed",
+                            )
+                if kind == "lom_call" and params.get("method") == "delete_track":
+                    target = self.get(
+                        "live_set tracks " + str(params["args"][0]), "name"
+                    )
+                    require(
+                        target["$id"] in self.temp,
+                        "Refusing to delete an unverified track",
+                    )
+            else:
+                check_copy(s, self.expected)
+        if starting:
+            self.owns_transport = True
+        result = self.client.send_command(kind, params, **kwargs)
+        if self.taking and any(
+            x["params"].get("method") == "stop_playing" for x in steps
+        ):
+            self.owns_transport = False
+        if creating:
+            rows = result["results"]
+            require(
+                len(rows) == 2 and all(x["status"] == "success" for x in rows),
+                "Track creation failed. Inspect the disposable Set.",
+            )
+            new = rows[1]["result"]["$id"]
+            require(
+                new not in self.pre_ids, "Existing track cannot be used as recorder"
+            )
+            self.temp.add(new)
+        if self.taking and kind == "batch":
+            for step, row in zip(steps, result["results"]):
+                if step["params"].get("path") in {
+                    f"id {i} arrangement_clips" for i in self.temp
+                }:
+                    items = row.get("result", {}).get("items", [])
+                    if items:
+                        self.recorded = items[-1]
+        return result
+
+    async def tool(self, name, **args):
+        result = await self.inner.call_tool(name, args)
+        return json.loads(result.content[0].text)
+
+    def state(self):
+        s = self.song()
+        tracks = self.get("live_set tracks", TRACK)
+        returns = self.get("live_set return_tracks", TRACK)
+        main = self.get("live_set master_track", TRACK)
+        return dict(
+            song=s,
+            tracks=tracks,
+            returns=returns,
+            main=main,
+            view=self.get("live_set view", VIEW),
+        )
+
+    def inspect(self):
+        state = self.state()
+        for t in state["tracks"] + state["returns"] + [state["main"]]:
+            p = "id " + str(t["$id"])
+            t["devices"] = self.get(p + " devices", "name class_name is_active")
+            t["sends"] = self.get(p + " mixer_device sends", "name value")
+            if t in state["tracks"]:
+                t["clips"] = self.get(p + " arrangement_clips", CLIP)
+        return state
+
+    def fingerprint(self, target=None, *, expected_view=None):
+        """Detect visible Arrangement changes within a pass. Never authorize reuse across turns."""
+        state = self.inspect()
+        if expected_view is not None:
+            state["view"] = expected_view
+        # Live rounds stopped cursor positions to its time grid. verify_restore checks
+        # both with a tolerance. Neither determines the explicit Arrangement range.
+        for field in ("current_song_time", "start_time"):
+            state["song"].pop(field, None)
+        for t in state["tracks"] + state["returns"] + [state["main"]]:
+            p = "id " + str(t["$id"])
+            for param in ("volume", "panning"):
+                t[param] = self.get(
+                    p + " mixer_device " + param, "value automation_state"
+                )
+            for device in t["devices"]:
+                device["parameters"] = self.get(
+                    "id " + str(device["$id"]) + " parameters",
+                    "name value automation_state",
+                )
+            for c in t.get("clips", []):
+                if target == (c["$id"], None):
+                    c.pop("muted", None)
+                if c["is_midi_clip"] is True:
+                    c["notes"] = self.client.send_command(
+                        "clip_get_notes", dict(clip_path="id " + str(c["$id"]))
+                    )["notes"]
+                    for n in c["notes"]:
+                        if target == (c["$id"], n.get("note_id")):
+                            n.pop("mute", None)
+                else:
+                    c["source"] = self.get(
+                        "id " + str(c["$id"]),
+                        "file_path gain pitch_coarse pitch_fine warping",
+                    )
+        return digest(stable(state))
+
+    def notes(self, track, clip, whole=False):
+        t = self.get(f"live_set tracks {track}", "name")
+        c = self.get(f"id {t['$id']} arrangement_clips {clip}", CLIP)
+        require(c.get("is_recording") is False, "Recording or unverified clip")
+        if whole and c["is_midi_clip"] is False:
+            src = self.get(
+                "id " + str(c["$id"]), "file_path gain pitch_coarse pitch_fine warping"
+            )
+            return dict(track=t, clip=c, audio=src)
+        require(
+            c["is_midi_clip"] is True and c["is_recording"] is False,
+            "Need stopped MIDI clip",
+        )
+        raw = self.client.send_command(
+            "clip_get_notes", dict(clip_path=f"id {c['$id']}")
+        )
+        return dict(track=t, clip=c, notes=raw["notes"])
+
+    def change(self, track, clip, note_id, mute, undo=None):
+        s = self.song()
+        check_copy(s, self.expected)
+        whole = note_id is None
+        before = self.notes(track, clip, whole)
+        after = json.loads(json.dumps(before))
+        if whole:
+            require(
+                type(mute) is bool
+                and after["clip"]["muted"] is not mute
+                and type(after["clip"]["muted"]) is bool,
+                "No unique clip change",
+            )
+            after["clip"]["muted"] = mute
+        else:
+            hits = [n for n in after["notes"] if n["note_id"] == note_id]
+            require(
+                len(hits) == 1 and type(mute) is bool and hits[0]["mute"] != mute,
+                "No unique note change",
+            )
+            hits[0]["mute"] = mute
+        tx = dict(
+            set=str(self.expected),
+            song=s["$id"],
+            track=track,
+            clip=clip,
+            note_id=note_id,
+            before=before,
+            after=after,
+        )
+        if undo:
+            require(
+                undo["set"] == tx["set"]
+                and undo["song"] == tx["song"]
+                and undo["after"] == before
+                and undo["before"] == after,
+                "Conflict. Do not overwrite subsequent edits.",
+            )
+        ticket = uuid.uuid4().hex
+        save(self.folder / (ticket + ".json"), tx)
+        require(
+            self.notes(track, clip, whole) == before and self.song()["$id"] == s["$id"],
+            "Clip or Set changed",
+        )
+        path = f"id {before['clip']['$id']}"
+        if whole:
+            result = self.send_command(
+                "lom_set", dict(path=path, property="muted", value=mute)
+            )
+            ok = result.get("value") is mute
+        else:
+            result = self.send_command(
+                "clip_write_notes",
+                dict(
+                    clip_path=path,
+                    mode="modify",
+                    notes=[dict(note_id=note_id, mute=mute)],
+                ),
+            )
+            ok = result.get("modified") == 1
+        require(
+            ok and self.notes(track, clip, whole) == after,
+            "Edit verification failed. Inspect ticket " + ticket,
+        )
+        return ticket
+
+    def revert(self, ticket):
+        token = uuid.UUID(ticket).hex
+        tx = json.loads((self.folder / (token + ".json")).read_text())
+        if tx["note_id"] is None:
+            return self.change(
+                tx["track"], tx["clip"], None, tx["before"]["clip"]["muted"], tx
+            )
+        note = next(n for n in tx["before"]["notes"] if n["note_id"] == tx["note_id"])
+        return self.change(tx["track"], tx["clip"], tx["note_id"], note["mute"], tx)
+
+    def verify_restore(self, before):
+        now = self.state()
+        check_copy(now["song"], self.expected)
+        # Do not impose old mixer/routing on a possible human edit.
+        for name in ("tracks", "returns", "main"):
+            require(
+                stable(before[name]) == stable(now[name]),
+                "State changed during capture. Inspect " + name,
+            )
+        for k in (
+            "detail_clip",
+            "selected_scene",
+            "highlighted_clip_slot",
+        ):
+            val = before["view"][k]
+            if val != now["view"][k] and isinstance(val, dict) and "$id" in val:
+                self.send_command(
+                    "lom_set",
+                    dict(
+                        path="live_set view",
+                        property=k,
+                        value=extended_tools.ref("id " + str(val["$id"])),
+                    ),
+                )
+        wanted = before["view"]["selected_track"]
+        current = self.get("live_set view", "selected_track")["selected_track"]
+        if current != wanted and isinstance(wanted, dict) and isinstance(current, dict):
+            extended_tools.select_again(
+                current["$id"], wanted["$id"], extended_tools.batch
+            )
+        now = self.state()
+        for key in ("current_song_time", "start_time"):
+            if abs(before["song"][key] - now["song"][key]) < 0.001:
+                now["song"][key] = before["song"][key]
+        require(
+            stable(before) == stable(now),
+            "Capture state mismatch. Inspect saved before/after files.",
+        )
+
+    async def capture(self, bar, bars, pre=1, tail=0, *, restore_view=None):
+        before = self.state()
+        if restore_view is not None:
+            # Creating an Arrangement clip opens it in Detail View. Live cannot
+            # set detail_clip to None. Deleting the temporary recorder clears it.
+            before["view"] = restore_view
+        s = before["song"]
+        check_copy(s, self.expected)
+        span = Range(
+            bar,
+            bars,
+            s["tempo"],
+            (s["signature_numerator"], s["signature_denominator"]),
+            pre,
+            tail,
+        )
+        require(
+            sum(
+                p.stat().st_size
+                for root in {self.folder, self.expected.parent}
+                for p in root.rglob("*")
+                if p.is_file()
+                and p.suffix.lower() in (".wav", ".aif", ".aiff", ".flac")
+            )
+            + (span.seconds(span.length) + 4) * 192000 * 8 * 5
+            <= 512 * 1024**2,
+            "Audio budget reached. Archive this run before continuing.",
+        )
+        run = self.folder / uuid.uuid4().hex
+        run.mkdir()
+        save(run / "before.json", before)
+        self.temp = set()
+        self.pre_ids = {t["$id"] for t in before["tracks"]}
+        self.song_id = s["$id"]
+        self.recorded = {}
+        self.owns_transport = False
+        self.taking = True
+        start = time.monotonic()
+        try:
+            try:
+                data = await self.tool(
+                    "render_and_analyze",
+                    source="master",
+                    start_beat=span.first,
+                    length_beats=span.length,
+                    keep_track=False,
+                )
+            except ToolError as exc:
+                # A stable-size Live WAV may still have an exclusive Windows writer.
+                # Only recover this specific post-stop read failure after upstream cleanup.
+                if (
+                    "Could not read the recording of master" not in str(exc)
+                    or not self.recorded
+                ):
+                    raise
+                rec = self.recorded
+                ready(Path(rec["file_path"]), 10)
+                extended_tools.check_recording(
+                    "master",
+                    rec["file_path"],
+                    rec["end_time"] - rec["start_time"],
+                    span.length,
+                )
+                data = {"file": rec["file_path"], "reopened": True}
+            elapsed = time.monotonic() - start
+        finally:
+            self.taking = False
+            with anyio.CancelScope(shield=True):
+                save(run / "after.json", self.state())
+                self.verify_restore(before)
+        require(
+            Path(self.recorded["file_path"]).samefile(data["file"]),
+            "File/clip mismatch",
+        )
+        save(run / "recorded.json", self.recorded)
+        require(
+            abs(
+                (self.recorded["end_time"] - self.recorded["start_time"])
+                * 60
+                / s["tempo"]
+                - ready(Path(data["file"])).duration
+            )
+            < 0.12,
+            "Clip and recording duration disagree, check tempo automation",
+        )
+        info = excerpt(
+            data["file"],
+            span,
+            run / "audio",
+            self.recorded["start_time"],
+            elapsed,
+            "Live",
+        )
+        return dict(directory=str(run / "audio"), report=info)

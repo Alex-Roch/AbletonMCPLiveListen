@@ -1,0 +1,372 @@
+"""One new musical idea per ticket. No arbitrary Live calls are exposed."""
+
+import math
+import time
+import uuid
+from pathlib import Path
+
+import anyio
+from MCP_Server import extended_tools as upstream
+from bridge import check_copy, CLIP
+from listening import compare, require, Range, save
+
+INSTRUMENTS = (
+    "Operator",
+    "Drift",
+    "Analog",
+    "Electric",
+    "Meld",
+    "Wavetable",
+    "Tension",
+    "Collision",
+)
+EFFECTS = (
+    "Reverb",
+    "Delay",
+    "Echo",
+    "Auto Filter",
+    "Chorus-Ensemble",
+    "Utility",
+    "EQ Eight",
+    "Saturator",
+    "Compressor",
+    "Drum Buss",
+    "Phaser-Flanger",
+)
+PARAMS = "name min max value is_enabled automation_state is_quantized"
+
+
+def ref(obj):
+    return "id " + str(obj["$id"])
+
+
+def at(rows, index):
+    require(0 <= index < len(rows), "Index out of bounds")
+    return rows[index]
+
+
+def parameters(b, track, device):
+    t = at(b.get("live_set tracks", "name"), track)
+    d = at(b.get(ref(t) + " devices", "name class_name"), device)
+    rows = b.get(ref(d) + " parameters", PARAMS)
+    return dict(
+        track=t, device=d, parameters=[dict(index=i, **p) for i, p in enumerate(rows)]
+    )
+
+
+def phrase(notes, length):
+    require(1 <= len(notes) <= 256, "Write 1 to 256 notes per phrase")
+    ends = {}
+    for n in sorted(notes, key=lambda n: n["start_time"]):
+        p, v, t, d = (n[k] for k in ("pitch", "velocity", "start_time", "duration"))
+        require(
+            set(n) == {"pitch", "velocity", "start_time", "duration"}
+            and type(p) is int
+            and type(v) is int
+            and 0 <= p <= 127
+            and 1 <= v <= 127
+            and ends.get(p, 0) <= t
+            and d >= 1 / 960
+            and t + d <= length,
+            "Invalid, overlapping or out-of-clip note",
+        )
+        ends[p] = t + d
+
+
+def prepare(b, spec, span):
+    kind = spec["kind"]
+    rows = b.get("live_set tracks", "name has_midi_input has_audio_output")
+    if kind in ("instrument", "midi"):
+        require(0 < len(spec["name"].strip()) <= 64, "Give the phrase a short name")
+        phrase(spec["notes"], span.measure * span.bars)
+        spec.update(start=span.start, length=span.measure * span.bars)
+    if kind == "instrument":
+        require(spec["instrument"] in INSTRUMENTS, "Unsupported stock instrument")
+        spec["track"] = len(rows)
+        return dict(tracks=[r["$id"] for r in rows])
+    t = at(rows, spec["track"])
+    require(t["has_audio_output"] is True, "Choose a track with audio output")
+    if kind == "midi":
+        require(t["has_midi_input"] is True, "Need a MIDI track")
+        clips = b.get(ref(t) + " arrangement_clips", CLIP)
+        require(
+            all(
+                c["end_time"] <= span.start
+                or c["start_time"] >= span.start + spec["length"]
+                for c in clips
+            ),
+            "Occupied Arrangement range",
+        )
+        return dict(track=t, clips=clips)
+    if kind == "effect":
+        require(spec["effect"] in EFFECTS, "Unsupported stock audio effect")
+        return dict(track=t, devices=b.get(ref(t) + " devices", "name class_name"))
+    require(kind == "parameter", "Unknown edit")
+    info = parameters(b, spec["track"], spec["device"])
+    p = at(info["parameters"], spec["parameter"])
+    v = spec["value"]
+    require(
+        p["is_enabled"] is True
+        and p["automation_state"] == 0
+        and p["name"] == spec["name"]
+        and math.isfinite(v)
+        and p["min"] <= v <= p["max"]
+        and abs(p["value"] - v) > 1e-6
+        and (not p["is_quantized"] or int(v) == v),
+        "Check parameter name, availability, automation and raw range",
+    )
+    return dict(track=t, device=info["device"], parameter=p)
+
+
+def set_value(b, path, value, prop="value"):
+    b.send_command("lom_set", dict(path=path, property=prop, value=value))
+
+
+def call(b, path, method, *args):
+    return b.send_command("lom_call", dict(path=path, method=method, args=list(args)))
+
+
+def apply(b, tx):
+    spec, old = tx["spec"], tx["before"]
+    kind = spec["kind"]
+    if kind == "parameter":
+        p = old["parameter"]
+        set_value(b, ref(p), spec["value"])
+        tx["owned"] = p["$id"]
+        return
+    with upstream.playhead_put_back(), upstream.arms_put_back():
+        if kind == "instrument":
+            steps = [
+                upstream.op_call("live_set", "create_midi_track", -1),
+                dict(
+                    type="lom_get",
+                    params=dict(path="live_set tracks", properties=["name"]),
+                ),
+            ]
+            results = b.send_command("batch", dict(commands=steps, stop_on_error=True))[
+                "results"
+            ]
+            require(
+                len(results) == 2
+                and all(row["status"] == "success" for row in results),
+                "New MIDI track could not be verified",
+            )
+            rows = results[1]["result"]["items"]
+            require(
+                results[1]["result"]["length"] == len(rows)
+                and [r["$id"] for r in rows[:-1]] == old["tracks"]
+                and rows[-1]["$id"] not in old["tracks"],
+                "Track list changed",
+            )
+            t = rows[-1]
+            tx["owned"] = t["$id"]
+            set_value(b, ref(t), spec["name"], "name")
+            set_value(b, ref(t) + " mixer_device volume", 0.62)
+            tx["instrument"] = upstream.insert_devices(ref(t), [[spec["instrument"]]])[
+                0
+            ][0]
+        else:
+            t = old["track"]
+        if kind == "effect":
+            tx["owned"] = upstream.insert_devices(ref(t), [[spec["effect"]]])[0][0]
+            return
+        clip = call(b, ref(t), "create_midi_clip", spec["start"], spec["length"])[
+            "result"
+        ]
+        tx["clip"] = clip["$id"]
+        tx.setdefault("owned", tx["clip"])
+        set_value(b, ref(clip), spec["name"], "name")
+        b.send_command(
+            "clip_write_notes",
+            dict(clip_path=ref(clip), mode="add", notes=spec["notes"]),
+        )
+
+
+def readback(b, tx):
+    spec = tx["spec"]
+    i, kind = spec["track"], spec["kind"]
+    t = at(b.get("live_set tracks", "name"), i)
+    require(
+        t["$id"]
+        == (tx["owned"] if kind == "instrument" else tx["before"]["track"]["$id"]),
+        "Track changed",
+    )
+    if kind == "parameter":
+        info = parameters(b, i, spec["device"])
+        p = at(info["parameters"], spec["parameter"])
+        require(
+            p["$id"] == tx["owned"]
+            and p["automation_state"] == 0
+            and abs(p["value"] - spec["value"]) < 1e-5,
+            "Parameter readback failed",
+        )
+        return p
+    if kind == "effect":
+        devices = b.get(ref(t) + " devices", "name class_name")
+        require(
+            devices[:-1] == tx["before"]["devices"]
+            and devices[-1]["$id"] == tx["owned"]
+            and devices[-1]["name"] == spec["effect"],
+            "Effect readback failed",
+        )
+        return dict(device=devices[-1], index=len(devices) - 1)
+    if kind == "instrument":
+        devices = b.get(ref(t) + " devices", "name")
+        require(
+            len(devices) == 1
+            and devices[0]["$id"] == tx["instrument"]
+            and devices[0]["name"] == spec["instrument"],
+            "Instrument readback failed",
+        )
+    clips = b.get(ref(t) + " arrangement_clips", CLIP)
+    other = [c for c in clips if c["$id"] != tx["clip"]]
+    require(other == tx["before"].get("clips", []), "Existing clips changed")
+    (j,) = [j for j, c in enumerate(clips) if c["$id"] == tx["clip"]]
+    info = b.notes(i, j)
+    c = info["clip"]
+    require(
+        c["name"] == spec["name"]
+        and c["start_time"] == spec["start"]
+        and c["end_time"] == spec["start"] + spec["length"],
+        "Placement mismatch",
+    )
+
+    def signature(notes):
+        return sorted(
+            (
+                n["pitch"],
+                round(n["start_time"], 4),
+                round(n["duration"], 4),
+                n["velocity"],
+                n.get("mute", False),
+            )
+            for n in notes
+        )
+
+    require(
+        signature(info["notes"]) == signature(spec["notes"]), "MIDI readback failed"
+    )
+    return info
+
+
+def restore(b, tx):
+    check_copy(b.song(), b.expected)
+    require(
+        b.song()["$id"] == tx["song"] and str(b.expected) == tx["set"], "Different Set"
+    )
+    spec, old = tx["spec"], tx["before"]
+    kind = spec["kind"]
+    if "state" in tx:
+        require(
+            b.fingerprint(expected_view=tx["view"]) == tx["state"]
+            and readback(b, tx) == tx["after"],
+            "Changed since audition. Inspect before rollback.",
+        )
+    if kind == "parameter":
+        p = old["parameter"]
+        now = b.get(ref(p), "value automation_state")
+        require(
+            now["automation_state"] == 0 and abs(now["value"] - spec["value"]) < 1e-5,
+            "Parameter changed",
+        )
+        set_value(b, ref(p), p["value"])
+    else:
+        with upstream.playhead_put_back(), upstream.arms_put_back():
+            if kind == "instrument":
+                rows = b.get("live_set tracks", "name")
+                require(
+                    [t["$id"] for t in rows] == old["tracks"] + [tx["owned"]],
+                    "Track changed",
+                )
+                require(
+                    not any(
+                        s["has_clip"]
+                        for s in b.get(ref(rows[-1]) + " clip_slots", "has_clip")
+                    ),
+                    "New Session material found",
+                )
+                call(b, "live_set", "delete_track", spec["track"])
+            elif kind == "midi":
+                call(
+                    b,
+                    ref(old["track"]),
+                    "delete_clip",
+                    upstream.ref("id " + str(tx["owned"])),
+                )
+            elif kind == "effect":
+                devices = b.get(ref(old["track"]) + " devices", "name class_name")
+                require(
+                    devices[:-1] == old["devices"]
+                    and devices[-1]["$id"] == tx["owned"],
+                    "Device changed",
+                )
+                call(b, ref(old["track"]), "delete_device", len(devices) - 1)
+    require(b.fingerprint() == tx["initial"], "Check restored state in the copy")
+    return dict(restored=kind, verified=True)
+
+
+def resolve(b, tx, choice):
+    check_copy(b.song(), b.expected)
+    require(
+        str(b.expected) == tx["set"]
+        and b.song()["$id"] == tx["song"]
+        and b.fingerprint() == tx["state"]
+        and readback(b, tx) == tx["after"],
+        "Set changed since audition. Inspect the copy.",
+    )
+    if choice != "keep":
+        return restore(b, tx)
+
+
+async def audition_edit(b, spec, bar, bars, intent):
+    s = b.song()
+    check_copy(s, b.expected)
+    require(intent.strip(), "Describe the musical intent")
+    span = Range(
+        bar, bars, s["tempo"], (s["signature_numerator"], s["signature_denominator"])
+    )
+    ticket = uuid.uuid4().hex
+    tx = dict(
+        spec=spec,
+        song=s["$id"],
+        set=str(b.expected),
+        initial=b.fingerprint(),
+        view=b.state()["view"],
+        before=prepare(b, spec, span),
+    )
+    a = await b.capture(bar, bars, 1, 0)
+    require(
+        b.fingerprint() == tx["initial"] and prepare(b, spec, span) == tx["before"],
+        "Baseline changed",
+    )
+    save(b.folder / (ticket + "-plan.json"), tx)
+    try:
+        apply(b, tx)
+        tx["after"] = readback(b, tx)
+        tx["state"] = b.fingerprint(expected_view=tx["view"])
+        save(b.folder / (ticket + ".json"), tx)
+        take = await b.capture(bar, bars, 1, 0, restore_view=tx["view"])
+        resolve(b, tx, "keep")
+        comparison = compare(
+            Path(a["directory"]), Path(take["directory"]), matched=True
+        )
+        pair = dict(
+            ticket=ticket,
+            intent=intent,
+            bar=bar,
+            bars=bars,
+            edit=spec,
+            object_id=tx["owned"],
+            a=a,
+            b=take,
+            comparison=comparison,
+            ready=time.time(),
+        )
+        save(b.folder / (ticket + "-pair.json"), pair)
+        return pair
+    except BaseException:
+        if "owned" in tx:
+            with anyio.CancelScope(shield=True):
+                save(b.folder / (ticket + "-interrupted.json"), tx)
+                restore(b, tx)
+        raise

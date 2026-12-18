@@ -1,0 +1,17 @@
+/work/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env*
+*.als
+*.asd
+*.wav
+*.aif*
+*.flac
+*.mid
+*.log
+*.json
+*.toml
+*.zip
+.DS_Store

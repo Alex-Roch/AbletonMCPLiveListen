@@ -1,0 +1,487 @@
+"""Guarded stdio MCP entry point and local command line. One Live socket per process."""
+# ruff: noqa: E402
+# The pinned import path and no-auto-install setting must precede upstream imports.
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import os
+import time
+import soundfile as sf
+from pathlib import Path
+import sys
+import uuid
+from contextlib import asynccontextmanager
+
+HERE = Path(__file__).resolve().parent
+WORK = HERE.parent / "work"
+UP = WORK / "upstream"
+sys.path.insert(0, str(UP))
+os.environ.update(
+    ABLETON_HOST="127.0.0.1",
+    ABLETON_MCP_SKIP_SCRIPT_INSTALL="1",
+    ABLETON_MCP_PROFILE="full",
+)
+from mcp.server.mcpserver import MCPServer
+from mcp.types import AudioContent
+from MCP_Server import doctor, connection
+from bridge import Bridge, check_copy, path_for
+from listening import require, save, native
+from cycle import audition, decide
+from groove import build
+import checks
+import edits
+from pydantic import BaseModel, ConfigDict, Field
+
+RUNS = Path(os.getenv("GLASS_STEPS_RUNS", str(WORK / "sessions")))
+client = None
+lock = asyncio.Lock()
+
+
+def live():
+    global client
+    if client is None or not client.client.sock:
+        client = Bridge()
+    return client
+
+
+def close():
+    global client
+    if client:
+        client.close()
+    client = None
+
+
+def checksum(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def reserve(source=None):
+    token = uuid.uuid4().hex
+    parent = RUNS / token
+    parent.mkdir(parents=True, exist_ok=False)
+    record = dict(token=token)
+    if source:
+        record.update(source=str(source), source_sha256=checksum(source))
+    stem = ("Remix-" if source else "Study-") + token[:8]
+    record["stem"] = stem
+    save(parent / "reservation.json", record)
+    return dict(
+        session=token,
+        save_as=str(parent / (stem + ".als")),
+        source=record.get("source"),
+    )
+
+
+def bind(b, session):
+    token = uuid.UUID(session).hex
+    parent = RUNS / token
+    require(
+        parent.resolve() == parent
+        and json.loads((parent / "reservation.json").read_text())["token"] == token,
+        "Invalid reservation",
+    )
+    record = json.loads((parent / "reservation.json").read_text())
+    stem = ("Remix-" if record.get("source") else "Study-") + token[:8]
+    paths = [parent / (stem + " Project") / (stem + ".als"), parent / (stem + ".als")]
+    candidates = [p for p in paths if p.is_file() and p.resolve() == p]
+    require(len(candidates) == 1, "Save As to the reserved destination first")
+    b.folder = parent / "evidence"
+    b.expected = candidates[0]
+    check_copy(b.song(), b.expected)
+    if record.get("source"):
+        original = Path(record["source"])
+        require(
+            not original.samefile(b.expected)
+            and checksum(original) == record["source_sha256"],
+            "Original changed since Save As. Inspect the Set before continuing.",
+        )
+    require(b.folder.resolve() == b.folder, "Linked evidence directory refused")
+    b.folder.mkdir(exist_ok=True)
+    return b
+
+
+@asynccontextmanager
+async def life(server):
+    try:
+        yield {}
+    finally:
+        close()
+
+
+app = MCPServer(
+    "Ableton Live | Glass Steps",
+    lifespan=life,
+    instructions=(
+        "For an existing Set, start with remix_status and inspect_set. Never record or edit the original. "
+        "Call new_destination and use Live File > Save Live Set As to its exact save_as path. "
+        "Check remix_status again. Do not use study on an existing song. "
+        "Listen first in context using listen then hear in 4-second blocks. "
+        "Use try_instrument for a new voice, try_midi for an empty gap, try_effect or "
+        "device_parameters then try_parameter. Hear both takes and call decision before the next idea. "
+        "Revert ambiguous edits. "
+        "Report measurements only unless actual audio reached you. Save only the verified remix copy."
+    ),
+)
+
+
+@app.tool()
+async def remix_status() -> dict:
+    """Read-only first step for Ableton remixes. Check source protection, copy identity and pending auditions."""
+    async with lock:
+        b = live()
+        s = b.song()
+        result = dict(
+            song=s,
+            protected=True,
+            next_step="Use new_destination, then Live Save As. Never save over the source.",
+        )
+        if s.get("file_path"):
+            current = path_for(s)
+            if current.is_relative_to(RUNS):
+                token = current.relative_to(RUNS).parts[0]
+                if len(token) == 32 and (RUNS / token / "reservation.json").is_file():
+                    try:
+                        bind(b, token)
+                    except (ValueError, RuntimeError, OSError) as e:
+                        result["reason"] = str(e)
+                    else:
+                        result.update(
+                            protected=False,
+                            session=token,
+                            pending=pending(b),
+                            next_step="Verified saved copy. Inspect and hear before editing.",
+                        )
+        return result
+
+
+@app.tool()
+async def inspect_set(devices: bool = False) -> dict:
+    """Read only. Get tempo, meter, transport, track IDs, routing, Arrangement, devices and returns."""
+    async with lock:
+        b = live()
+        result = b.inspect()
+        if devices:
+            result["browser"] = {}
+            for category in ("instruments", "audio_effects", "midi_effects"):
+                tree = b.client.send_command(
+                    "get_browser_tree", dict(category_type=category)
+                )
+                result["browser"][category] = [
+                    child["name"]
+                    for group in tree["categories"]
+                    for child in group.get("children", [])
+                ]
+        return result
+
+
+@app.tool()
+async def new_destination() -> dict:
+    """Reserve a unique remix copy. Use Live Save As here. Recheck remix_status before any write."""
+    async with lock:
+        s = live().song()
+        require(
+            s.get("is_playing") is False
+            and s.get("record_mode") is False
+            and s.get("session_record") is False,
+            "Recording or playing. Leave transport untouched.",
+        )
+        return reserve(path_for(s) if s.get("file_path") else None)
+
+
+@app.tool()
+async def study(session: str) -> dict:
+    """Build the original fixture, only in a new empty disposable Arrangement at 120 BPM."""
+    async with lock:
+        b = bind(live(), session)
+        require(
+            b.expected.stem.startswith("Study-") and not pending(b), "Fresh study only"
+        )
+        ids = await build(b, b.expected.parent / "Samples" / "Study")
+        send = f"live_set tracks {ids['Glass']} mixer_device sends 0"
+        if (
+            b.get("live_set return_tracks", "name")
+            and b.get(send, "name value")["name"] == "A-Reverb"
+        ):
+            b.send_command("lom_set", dict(path=send, property="value", value=0.72))
+            require(
+                abs(b.get(send, "value")["value"] - 0.72) < 0.001, "Send did not change"
+            )
+        if not b.get("live_set master_track devices", "name"):
+            await b.tool("add_device", track="master", device="Utility")
+        return ids
+
+
+@app.tool()
+async def clip_notes(track: int, clip: int = 0) -> dict:
+    """Read only. Return original notes and IDs, indexed from zero in the Arrangement."""
+    async with lock:
+        return live().notes(track, clip)
+
+
+@app.tool()
+async def listen(
+    session: str, bar: int, bars: int, pre: float = 1, tail: float = 0
+) -> dict:
+    """Internal real-time recording in a stopped saved copy. Bar numbers start at 1, pre in bars, tail in beats."""
+    async with lock:
+        return await bind(live(), session).capture(bar, bars, pre, tail)
+
+
+@app.tool()
+async def try_mute(
+    session: str, track: int, clip: int, note_id: int, bar: int, bars: int, intent: str
+) -> dict:
+    """One reversible mute and two full mix takes. Audition the WAVs before calling decision."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish the previous decision first")
+        return await audition(b, track, clip, note_id, bar, bars, intent)
+
+
+@app.tool()
+async def try_clip_mute(
+    session: str, track: int, clip: int, bar: int, bars: int, intent: str
+) -> dict:
+    """Audition muting one entire Arrangement audio or MIDI clip on a copy. Compare A/B then call decision."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish the previous decision first")
+        return await audition(b, track, clip, None, bar, bars, intent)
+
+
+class Note(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    pitch: int = Field(ge=0, le=127, strict=True)
+    velocity: int = Field(ge=1, le=127, strict=True)
+    start_time: float = Field(ge=0)
+    duration: float = Field(gt=0)
+
+
+async def new_edit(session, bar, bars, intent, **spec):
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish the previous decision first")
+        if "notes" in spec:
+            spec["notes"] = [n.model_dump() for n in spec["notes"]]
+        return await edits.audition_edit(b, spec, bar, bars, intent)
+
+
+@app.tool()
+async def try_instrument(
+    session: str,
+    instrument: str,
+    name: str,
+    notes: list[Note],
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Append a MIDI track, stock instrument and named Arrangement clip. Use Operator, Drift, Analog, Electric, Meld, Wavetable, Tension or Collision. Times in quarter notes from clip start. Hear both mixes then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="instrument",
+        instrument=instrument,
+        name=name,
+        notes=notes,
+    )
+
+
+@app.tool()
+async def try_midi(
+    session: str,
+    track: int,
+    name: str,
+    notes: list[Note],
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Compose an editable Arrangement clip in empty bars of a MIDI track with sound. Track zero-based, bars one-based, times in quarter notes from clip start. Hear A/B then decide."""
+    return await new_edit(
+        session, bar, bars, intent, kind="midi", track=track, name=name, notes=notes
+    )
+
+
+@app.tool()
+async def try_effect(
+    session: str, track: int, effect: str, bar: int, bars: int, intent: str
+) -> dict:
+    """Append a stock audio effect such as Reverb, Echo, Delay, Auto Filter or Chorus-Ensemble. Hear A/B then decide."""
+    return await new_edit(
+        session, bar, bars, intent, kind="effect", track=track, effect=effect
+    )
+
+
+@app.tool()
+async def device_parameters(track: int, device: int) -> dict:
+    """Read raw values, ranges and automation state for a top-level device. Zero-based indices."""
+    async with lock:
+        return edits.parameters(live(), track, device)
+
+
+@app.tool()
+async def try_parameter(
+    session: str,
+    track: int,
+    device: int,
+    parameter: int,
+    name: str,
+    value: float,
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """One enabled, unautomated parameter. Use zero-based indices, exact name and raw value from device_parameters. Hear A/B then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="parameter",
+        track=track,
+        device=device,
+        parameter=parameter,
+        name=name,
+        value=value,
+    )
+
+
+def pending(b):
+    return [
+        p.name.split("-")[0]
+        for p in b.folder.glob("*-pair.json")
+        if not p.with_name(p.name.replace("-pair", "-decision")).exists()
+    ]
+
+
+@app.tool()
+async def decision(
+    session: str, ticket: str, choice: str, heard: str, confidence: str
+) -> dict:
+    """Log keep, refine or revert. Refine and revert restore the earlier version."""
+    async with lock:
+        return decide(bind(live(), session), ticket, choice, heard, confidence)
+
+
+@app.tool()
+async def rollback(session: str, ticket: str) -> dict:
+    """Revert a pending audition or a verified prior edit in the same open Set. Refuses conflicts."""
+    async with lock:
+        b = bind(live(), session)
+        if ticket in pending(b):
+            return decide(
+                b,
+                ticket,
+                "revert",
+                "Earlier version retained. No listening judgment.",
+                "unrated",
+            )
+        require(not pending(b), "Finish pending audition first")
+        token = uuid.UUID(ticket).hex
+        tx = json.loads((b.folder / (token + ".json")).read_text())
+        if "spec" in tx:
+            record = b.folder / (token + "-rollback.json")
+            require(not record.exists(), "Already restored")
+            result = edits.restore(b, tx)
+            save(record, result)
+            return result
+        return dict(inverse=b.revert(ticket))
+
+
+def preview(path, offset):
+    info = sf.info(path)
+    require(0 <= offset < info.duration and info.channels == 2, "Invalid preview")
+    x, sr = sf.read(
+        path,
+        start=round(offset * info.samplerate),
+        frames=4 * info.samplerate,
+        always_2d=True,
+    )
+    data = io.BytesIO()
+    sf.write(data, x, sr, format="WAV", subtype="FLOAT")
+    data.seek(0)
+    return AudioContent(
+        data=base64.b64encode(native(data)).decode(), mime_type="audio/wav"
+    )
+
+
+@app.tool(structured_output=False)
+async def hear(
+    session: str, take: str, offset: float = 0, file: str = "range.wav"
+) -> list[AudioContent]:
+    """Native audio, up to four seconds. Use the take UUID above the audio directory. Confirm actual delivery."""
+    async with lock:
+        require(
+            file in ("range.wav", "matched-A.wav", "matched-B.wav", "with-tail.wav"),
+            "Unknown copy",
+        )
+        folder = (
+            RUNS / uuid.UUID(session).hex / "evidence" / uuid.UUID(take).hex / "audio"
+        )
+        path = folder / file
+        require(
+            path.resolve() == path and (folder / "quality.json").is_file(),
+            "Invalid take",
+        )
+        block = preview(path, offset)
+        save(
+            folder / f"delivery-{time.time_ns()}.json",
+            dict(file=file, offset=offset, sent=time.time()),
+        )
+        return [block]
+
+
+async def main(a):
+    if a.action == "doctor":
+        close()
+        return doctor.run("127.0.0.1", connection.live_port())
+    if a.action == "prepare":
+        return reserve()
+    if a.action == "inspect":
+        return await inspect_set(True)
+    if a.action == "study":
+        return await study(a.session)
+    b = bind(live(), a.session)
+    if a.action == "calibrate":
+        return await checks.cut(b)
+    if a.action == "blind":
+        dest = b.folder / ("blind" + str(a.round))
+        await checks.trial(b, dest, a.round)
+        return dict(pair=str(dest))
+    if a.action == "pending":
+        return dict(tickets=pending(b))
+    if a.action == "capture":
+        return await listen(a.session, a.bar, a.bars, a.pre, a.tail)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument(
+        "action",
+        choices="serve prepare doctor inspect study calibrate blind pending capture".split(),
+    )
+    p.add_argument("session", nargs="?")
+    p.add_argument("--bar", type=int, default=1)
+    p.add_argument("--bars", type=int, default=2)
+    p.add_argument("--pre", type=float, default=1)
+    p.add_argument("--tail", type=float, default=0)
+    p.add_argument("--round", type=int, choices=[1, 2], default=1)
+    args = p.parse_args()
+    if args.action == "serve":
+        app.run()
+    else:
+        try:
+            result = asyncio.run(main(args))
+            print(json.dumps(result, indent=2))
+            if args.action == "doctor" and not result["ok"]:
+                sys.exit(1)
+        finally:
+            close()

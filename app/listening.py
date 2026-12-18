@@ -1,0 +1,199 @@
+"""A non-destructive, fixed-tempo Arrangement excerpt and comparison pipeline."""
+
+from dataclasses import asdict, dataclass
+import hashlib
+import io
+import json
+import math
+from pathlib import Path
+import time
+import numpy as np
+import soundfile as sf
+from scipy.signal import correlate, correlation_lags, resample_poly
+from mcp.server.mcpserver.exceptions import ToolError
+
+
+class CheckFailed(RuntimeError, ToolError):
+    """An anticipated safety or quality stop that the MCP caller should see."""
+
+
+def require(ok, message):
+    if not ok:
+        raise CheckFailed(message)
+
+
+def save(path, data):
+    with Path(path).open("x", encoding="utf8") as f:
+        json.dump(data, f, indent=2, allow_nan=False)
+
+
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Range:
+    bar: int
+    bars: int
+    bpm: float
+    meter: tuple = (4, 4)
+    pre: float = 1
+    tail: float = 0  # beats of subsequent context
+
+    def __post_init__(self):
+        require(
+            self.bar >= 1
+            and 1 <= self.bars <= 16
+            and 0 <= self.pre <= 4
+            and 0 <= self.tail <= 16
+            and 20 <= self.bpm <= 999
+            and all(0 < n <= 64 for n in self.meter),
+            "Bad range",
+        )
+        require(self.seconds(self.length) <= 65, "Use a shorter checkpoint")
+
+    @property
+    def measure(self):
+        return 4 * self.meter[0] / self.meter[1]
+
+    @property
+    def start(self):
+        return (self.bar - 1) * self.measure
+
+    @property
+    def first(self):
+        return max(0.0, self.start - self.measure * self.pre)
+
+    @property
+    def end(self):
+        return self.start + self.bars * self.measure
+
+    @property
+    def length(self):
+        return self.end + self.tail - self.first
+
+    def seconds(self, beats):
+        return beats * 60 / self.bpm
+
+
+def stats(x):
+    require(len(x) and np.isfinite(x).all(), "Empty or non-finite audio")
+    rms = np.sqrt(np.mean(x**2, axis=0))
+    return dict(
+        peak=float(np.abs(x).max()),
+        at_full_scale=int((np.abs(x) >= 0.99996).sum()),
+        rms_dbfs=np.round(20 * np.log10(np.maximum(rms, 1e-12)), 3).tolist(),
+        silent=bool(np.max(rms) < 1e-5),
+    )
+
+
+def ready(path, timeout=3):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            s = path.stat()
+            state = (s.st_size, s.st_mtime_ns)
+            if state == last:
+                info = sf.info(path)
+                if info.frames:
+                    return info
+            last = state
+        except (OSError, RuntimeError):
+            pass
+        time.sleep(0.12)
+    raise RuntimeError("Recording never settled")
+
+
+def excerpt(raw, span, out, clip_start, elapsed, mode):
+    raw = Path(raw).resolve(strict=True)
+    info = ready(raw)
+    sr = info.samplerate
+    require(info.channels == 2 and 8000 <= sr <= 192000, "Expected stereo, 8–192 kHz")
+    require(abs(clip_start - span.first) < 0.001, "Unexpected recording start")
+    a, b, c = [
+        round(span.seconds(beat - span.first) * sr)
+        for beat in (span.start, span.end, span.end + span.tail)
+    ]
+    require(
+        c <= info.frames <= c + sr * 3,
+        "Short or excessive take, check tempo and driver",
+    )
+    audio, rate = sf.read(raw, always_2d=True)
+    require(len(audio) == info.frames and sr == rate, "File changed while reading")
+    x = audio[a:b]
+    with raw.open("rb") as f:
+        checksum = hashlib.file_digest(f, "sha256").hexdigest()
+    report = dict(
+        mode=mode,
+        raw=str(raw),
+        raw_sha256=checksum,
+        capture_seconds=round(elapsed, 3),
+        request=asdict(span),
+        requested_beats=[span.start, span.end],
+        capture_beats=[span.first, span.end + span.tail],
+        clip_start=clip_start,
+        requested_frames=[a, b],
+        frames=info.frames,
+        rate=sr,
+        channels=info.channels,
+        seconds=info.duration,
+        format=info.subtype,
+        overshoot_frames=info.frames - c,
+        requested=stats(x),
+        whole=stats(audio),
+    )
+    out.mkdir(parents=True, exist_ok=False)
+    save(out / "quality.json", report)
+    require(not report["requested"]["silent"], "Silent request, inspect routing")
+    sf.write(out / "range.wav", x, sr, subtype="FLOAT")
+    if c > b:
+        sf.write(out / "with-tail.wav", audio[a:c], sr, subtype="FLOAT")
+    return report
+
+
+def compare(a, b, matched=False):
+    q, r = [json.loads((p / "quality.json").read_text()) for p in (a, b)]
+    require(
+        all(q[k] == r[k] for k in ("mode", "request", "requested_frames", "rate")),
+        "Different ranges",
+    )
+    x, y = [sf.read(p / "range.wav", always_2d=True)[0] for p in (a, b)]
+    sr = q["rate"]
+    require(x.shape == y.shape and len(x) > sr // 5, "Range mismatch")
+    # Check on the unchanged opening or common material, never slide a musical edit into time.
+    signals = [v[: sr * 8] for v in (x, y)]
+    cc = sum(
+        correlate(signals[1][:, ch], signals[0][:, ch], method="fft") for ch in (0, 1)
+    )
+    lags = correlation_lags(len(signals[1]), len(signals[0]))
+    idx = np.argmax(np.where(np.abs(lags) <= sr // 10, cc, -np.inf))
+    score = cc[idx] / np.sqrt(np.sum(signals[0] ** 2) * np.sum(signals[1] ** 2))
+    require(
+        abs(lags[idx]) <= max(2, sr // 2000) and score > 0.4,
+        f"Untrusted alignment ({lags[idx]} frames, correlation {score:.3f}), recapture",
+    )
+    rms = np.array([np.sqrt(np.mean(v**2)) for v in (x, y)])
+    gains = rms.min() / rms if matched else np.ones(2)
+    if matched:
+        for name, v, g in zip(("A", "B"), (x, y), gains):
+            dest = b / ("matched-" + name + ".wav")
+            require(not dest.exists(), "Matched pair already exists")
+            sf.write(dest, v * g, sr, subtype="FLOAT")
+    return dict(
+        lag_frames=int(lags[idx]),
+        correlation=float(score),
+        gains=gains.tolist(),
+        delta_db=float(20 * np.log10(rms[1] / rms[0])),
+    )
+
+
+def native(path):
+    x, sr = sf.read(path, always_2d=True)
+    require(len(x) <= sr * 65 and np.isfinite(x).all(), "Invalid listening copy")
+    g = math.gcd(sr, 24000)
+    y = resample_poly(x, 24000 // g, sr // g, axis=0)
+    require(np.abs(y).max() <= 1, "PCM preview would clip. Inspect raw file.")
+    f = io.BytesIO()
+    sf.write(f, y, 24000, format="WAV", subtype="PCM_16")
+    return f.getvalue()
