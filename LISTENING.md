@@ -50,3 +50,17 @@ Each row is a separate live A/B pair. A is the preceding version. B changes one 
 **Verification** The first instrument trial failed a view-state check. After verifying the created track, I restored the original selection, removed that track and checked the original fingerprint. The corrected run restores the initial view after capture. An exploratory attempt to clear detail_clip with None was rejected by Live and recorded in its log. The upstream doctor reported that historical warning. Windows initially held some newly stopped files open. The companion reopened and validated them after release.
 
 A fresh Codex app-server thread listed all 16 tools, read 8 and 10 notes, returned the device list and delivered a byte-identical audio block. No pending decisions remained. The saved source hash was unchanged. Automated coverage uses the upstream simulator for failed and cancelled second passes, conflicts and inverse operations. The comparisons above used real Live. The repository omits the local WAVs, ticket IDs and Set files.
+
+## Favorites and configured VST controls
+
+Real Live 12.4 Suite, isolated copy, 120 BPM, 4/4. Heard the eight-bar source, then stereo A/B and B/A in the full mix for each idea. The local audio references below are the four-second native listening copies. Raw recordings remain local. All three pairs had zero measured lag and no full-scale samples. Decision latency includes tool and Set switching time.
+
+| Local pair and bars | Intent and audible result | Decision | B vs A RMS | Capture A / B | Delivery to decision |
+| --- | --- | --- | ---: | ---: | ---: |
+| khs • 3–4 | Soften the beat-four rim under the keys with kHs Transient Shaper Attack. The first answer had space but the second bar lost its push. | Revert, high | −0.185 dB | 8.36 / 8.30 s | 43.56 s |
+| chorus • 7–8 | Raise Chorus-Ensemble Dry/Wet to 56% then return to dry. A subtle doubled shimmer helped the high ping separate from the chord. The kick and snare stayed clear. | Keep, medium | −0.091 dB | 8.36 / 8.16 s | 35.93 s |
+| wider • 5–6 | Spread Glass into bar six with Wider Amount, peaking at 100% on its display. The chord seemed fuller but the transition was no more convincing on replay. | Revert, low confidence in benefit | +0.170 dB | 8.41 / 8.47 s | 44.23 s |
+
+Attack moved from 0.5 to 0.075 in Live. Wider reached raw 0.5. Both VST3 rollbacks matched the saved file and all envelope hashes. The seven chorus points survived a Live save with 0 ms measured stored timing error. This measures event positions, not sample-accurate plug-in response. The eight-bar replay after the chorus edit retained the crisp backbeat. The first upstream file read ran into Windows sharing locks. The companion waited for release and validated the resulting stereo WAVs. EQ Eight and Multiband Dynamics had target discovery checks only. VST2 and renamed Rack Macro mappings have synthetic coverage only.
+
+A fresh local Codex thread found all 24 tools, matched both plug-ins and three stock effects, checked the saved chorus timing and retrieved a byte-identical stereo block. Live was stopped with no open decision.

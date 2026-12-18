@@ -58,6 +58,7 @@ def recognize(folder, base, current):
 
 
 def targets(b, track, device):
+    digest = sha(b.expected)
     _, root = env.read(b.expected)
     t, d = env.locate(root, track, device)
     info = parameters(b, track, device)
@@ -66,11 +67,40 @@ def targets(b, track, device):
         and d.tag == info["device"]["class_name"],
         "Save the working copy first. Track or device mismatch.",
     )
-    controls = []
+    controls, blocked = [], []
     for p in info["parameters"]:
-        if (d.tag, p["name"]) not in env.PARAMS:
+        try:
+            require(p["is_enabled"] and not p["is_quantized"], "Disabled or discrete")
+            _, lane, meta = env.lookup(t, d, p["name"], p.get("original_name"))
+            require(
+                p["automation_state"] == int(meta["automated"]),
+                "Live and saved automation differ",
+            )
+            if lane is not None:
+                env.events(lane)
+            if "plugin" in meta:
+                require(
+                    info["device"]["class_display_name"] == meta["plugin"]
+                    and sum(x["name"] == p["name"] for x in info["parameters"]) == 1
+                    and p["min"] == 0
+                    and p["max"] == 1,
+                    "Check plug-in identity, name and live range",
+                )
+                require(
+                    meta["low"] <= meta["manual"] <= meta["high"]
+                    and abs(meta["manual"] - 0.1234567687) > 1e-9,
+                    "Uninitialized plug-in value. Adjust, save and rescan",
+                )
+                if lane is None and (meta["low"], meta["high"]) == (0, 1):
+                    require(
+                        abs(meta["manual"] - p["value"]) < 1e-5,
+                        "Save or check non-linear plug-in mapping",
+                    )
+            if "original" in meta:
+                require((p["min"], p["max"]) == (0, 127), "Unexpected macro range")
+        except RuntimeError as exc:
+            blocked.append(dict(index=p["index"], name=p["name"], reason=str(exc)))
             continue
-        _, lane, meta = env.lookup(t, d, p["name"])
         if lane is not None:
             nodes = lane.find("Automation/Events")
             meta["breakpoints"] = [
@@ -84,11 +114,13 @@ def targets(b, track, device):
             automation_state=p["automation_state"],
         )
         controls.append(meta)
+    require(sha(b.expected) == digest, "Set changed while reading targets")
     return dict(
         track=info["track"],
         device=info["device"],
         controls=controls,
-        set_sha=sha(b.expected),
+        blocked=blocked,
+        set_sha=digest,
     )
 
 
@@ -106,7 +138,51 @@ def control(b, spec):
         "Control disabled, overridden or stale",
     )
     p = parameters(b, spec["track"], spec["device"])["parameters"][spec["parameter"]]
+    require(
+        p["name"] == spec["name"]
+        and p["is_enabled"]
+        and not p["is_quantized"]
+        and p["automation_state"] == match[0]["automation_state"],
+        "Live parameter changed",
+    )
     return match[0], p
+
+
+def check_identity(meta, prior):
+    require(
+        meta["automated"]
+        and all(
+            meta.get(key) == prior.get(key)
+            for key in (
+                "target",
+                "plugin",
+                "plugin_id",
+                "format",
+                "original",
+                "low",
+                "high",
+            )
+        ),
+        "Wrong automation lane",
+    )
+
+
+def check_motion(samples, tx):
+    start = tx["start"]
+    stop = start + tx["edit"]["points"][-1]["time"]
+    values = [value for beat, value in samples if start <= beat < stop]
+    require(
+        len(values) >= 2
+        and all(0 <= v <= 1 for v in values)
+        and max(values) - min(values) > 1e-6,
+        "Plug-in movement unverified. Reopen baseline and revert.",
+    )
+    if not tx["prior"]["automated"]:
+        before = [v for beat, v in samples if beat < start - 0.25]
+        require(
+            all(abs(v - tx["source_control"]["value"]) < 1e-4 for v in before),
+            "Plug-in baseline shifted during pre-roll. Reopen baseline and revert.",
+        )
 
 
 def timing(b, tx):
@@ -116,9 +192,12 @@ def timing(b, tx):
         b.expected == Path(tx["version"]), "Open the automation version to check timing"
     )
     meta, _ = control(b, spec)
+    check_identity(meta, tx["prior"])
     _, root = env.read(b.expected)
     _, lane, _ = env.lookup(
-        *env.locate(root, spec["track"], spec["device"]), spec["name"]
+        *env.locate(root, spec["track"], spec["device"]),
+        spec["name"],
+        spec.get("original"),
     )
     require(lane is not None and meta["automated"], "Missing saved envelope")
     first = tx["start"]
@@ -161,6 +240,8 @@ async def stage(b, spec, bar, bars, intent, expected_sha):
         bar, bars, s["tempo"], (s["signature_numerator"], s["signature_denominator"])
     )
     meta, p = control(b, spec)
+    if "original" in meta:
+        spec = dict(spec, original=meta["original"])
     raw, tree = env.read(b.expected)
     updated, _ = env.patch(raw, tree, spec, span)
     token = uuid.uuid4().hex
@@ -211,10 +292,7 @@ async def audition(b, ticket):
     )
     spec = tx["edit"]
     meta, p = control(b, spec)
-    require(
-        meta["automated"] and meta["target"] == tx["prior"]["target"],
-        "Wrong automation lane",
-    )
+    check_identity(meta, tx["prior"])
     state = b.fingerprint()
     samples = []
     b.observe_lane = (p["$id"], samples)
@@ -230,6 +308,8 @@ async def audition(b, ticket):
         len(samples) >= 2 and all(x[0] < y[0] for x, y in zip(samples, samples[1:])),
         "Playback unverified",
     )
+    if "plugin" in meta:
+        check_motion(samples, tx)
     pair = dict(
         ticket=tx["ticket"],
         edit=spec,

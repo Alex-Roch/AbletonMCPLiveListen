@@ -20,6 +20,52 @@ PARAMS = {
     ("Reverb", "Predelay"): ("PreDelay", 1, 200, "milliseconds"),
     ("Operator", "Filter Freq"): ("Filter/Frequency", 30, 18000, "Hz"),
     ("Operator", "Filter Res"): ("Filter/Resonance", 0, 0.7, "fraction"),
+    ("Eq8", "Output"): ("GlobalGain", -12, 12, "dB"),
+    ("Eq8", "Scale"): ("Scale", -2, 2, "factor"),
+    ("Chorus2", "Rate"): ("Rate", 0.101, 15, "Hz"),
+    ("Chorus2", "Amount"): ("Amount", 0, 1, "fraction"),
+    ("Chorus2", "Feedback"): ("Feedback", 0, 0.99, "fraction"),
+    ("Chorus2", "HP Freq"): ("HighpassFrequency", 20, 2000, "Hz"),
+    ("Chorus2", "Width"): ("Width", 0, 2, "factor"),
+    ("Chorus2", "Warmth"): ("Warmth", 0, 1, "fraction"),
+    ("Chorus2", "Output"): ("OutputGain", 0, 1, "linear amplitude, 1 = unity"),
+    ("Chorus2", "Dry/Wet"): ("DryWet", 0, 1, "wet fraction"),
+    ("MultibandDynamics", "Output"): ("OutputGain", -24, 24, "dB"),
+    ("MultibandDynamics", "Amount"): ("GlobalAmount", 0, 1, "fraction"),
+    ("MultibandDynamics", "Time Scaling"): ("GlobalTime", 0.1, 10, "factor"),
+    ("MultibandDynamics", "Low-Mid Crossover"): ("SplitLowMid", 30, 3000, "Hz"),
+    ("MultibandDynamics", "Mid-High Crossover"): ("SplitMidHigh", 301, 14999, "Hz"),
+}
+for bank in "AB":
+    for band in range(8):
+        for label, tag, lo, hi, unit in [
+            ("Frequency", "Freq", 10, 22000, "Hz"),
+            ("Gain", "Gain", -15, 15, "dB"),
+            ("Q", "Q", 0.1, 18, "Q"),
+        ]:
+            PARAMS["Eq8", f"{band + 1} {label} {bank}"] = (
+                f"Bands.{band}/Parameter{bank}/{tag}",
+                lo,
+                hi,
+                unit,
+            )
+
+for band in ("Low", "Mid", "High"):
+    for label, tag, lo, hi, unit in [
+        ("Output Gain", "Gain", -24, 24, "dB"),
+        ("Input Gain", "InputGain", -24, 24, "dB"),
+        ("Above Threshold", "AboveThreshold", -80, 0, "dB"),
+        ("Below Threshold", "BelowThreshold", -80, 0, "dB"),
+        ("Attack Time", "Attack", 0.1, 5000, "ms"),
+        ("Release Time", "Release", 0.1, 5000, "ms"),
+    ]:
+        PARAMS["MultibandDynamics", f"{label} ({band})"] = (tag + band, lo, hi, unit)
+
+RACKS = {
+    "AudioEffectGroupDevice",
+    "InstrumentGroupDevice",
+    "MidiEffectGroupDevice",
+    "DrumGroupDevice",
 }
 MAX_XML = 128 * 1024**2
 
@@ -53,13 +99,86 @@ def locate(root, track, device):
     return t, chain[device]
 
 
-def lookup(t, d, name):
+def field(node, key):
+    child = node.find(key)
+    return child.get("Value", "") if child is not None else ""
+
+
+def resolve(d, name, original):
+    if d.tag == "PluginDevice":
+        desc = d.find("PluginDesc")
+        require(
+            desc is not None
+            and len(desc) == 1
+            and desc[0].tag in {"Vst3PluginInfo", "VstPluginInfo"}
+            and field(desc[0], "IsPlaceholderDevice") != "true",
+            "Unsupported or missing plug-in",
+        )
+        plugin = field(desc[0], "Name") or field(desc[0], "PlugName")
+        slots = [
+            s
+            for s in d.findall("ParameterList/PluginFloatParameter")
+            if field(s, "ParameterName").strip()
+        ]
+        matches = [s for s in slots if field(s, "ParameterName") == name]
+        require(
+            plugin and len(matches) == 1, "Missing or ambiguous configured parameter"
+        )
+        slot = matches[0]
+        pid = field(slot, "ParameterId")
+        require(
+            pid.isdecimal()
+            and sum(field(s, "ParameterId") == pid for s in slots) == 1
+            and field(slot, "ParameterIdFlankBool") != "true",
+            "Invalid or ambiguous plug-in parameter ID",
+        )
+        try:
+            low, high = [
+                float(field(slot, "LastUserRange/" + k)) for k in ("First", "Last")
+            ]
+            inner = [
+                float(field(slot, "LastInternalRange/" + k)) for k in ("First", "Last")
+            ]
+        except ValueError:
+            raise RuntimeError("Missing plug-in range") from None
+        require(
+            isfinite(low) and isfinite(high) and low < high and inner == [0, 1],
+            "Unsupported plug-in range",
+        )
+        return (
+            slot.find("ParameterValue"),
+            low,
+            high,
+            "plug-in saved units",
+            dict(plugin=plugin, plugin_id=pid, format=desc[0].tag),
+        )
+    if d.tag in RACKS:
+        for number in range(16):
+            if original == f"Macro {number + 1}":
+                return (
+                    d.find(f"MacroControls.{number}"),
+                    0,
+                    127,
+                    "macro",
+                    dict(original=original),
+                )
     require((d.tag, name) in PARAMS, "Choose a supported device control")
     tag, low, high, unit = PARAMS[d.tag, name]
-    target = d.find(tag + "/AutomationTarget")
-    manual = d.find(tag + "/Manual")
+    return d.find(tag), low, high, unit, {}
+
+
+def lookup(t, d, name, original=None):
+    node, low, high, unit, extra = resolve(d, name, original)
+    require(node is not None, "Missing control")
+    target = node.find("AutomationTarget")
+    manual = node.find("Manual")
     require(manual is not None and target is not None, "No saved automation target")
     ident = target.attrib["Id"]
+    require(
+        ident.isdecimal()
+        and sum(x.get("Id") == ident for x in t.iter("AutomationTarget")) == 1,
+        "Ambiguous automation target",
+    )
     container = t.find("AutomationEnvelopes/Envelopes")
     require(container is not None, "Missing track envelopes")
     found = [
@@ -78,6 +197,7 @@ def lookup(t, d, name):
             high=high,
             unit=unit,
             automated=bool(found),
+            **extra,
         ),
     )
 
@@ -160,7 +280,7 @@ def boundary(nodes, at, fallback):
 
 def patch(data, root, spec, span):
     t, d = locate(root, spec["track"], spec["device"])
-    box, lane, meta = lookup(t, d, spec["name"])
+    box, lane, meta = lookup(t, d, spec["name"], spec.get("original"))
     points = spec["points"]
     length = span.end - span.start
     require(
@@ -219,7 +339,11 @@ def patch(data, root, spec, span):
     dest.extend(future)
     result = splice(data, root, original, replacement)
     check = ET.fromstring(result)
-    _, updated, _ = lookup(*locate(check, spec["track"], spec["device"]), spec["name"])
+    _, updated, _ = lookup(
+        *locate(check, spec["track"], spec["device"]),
+        spec["name"],
+        spec.get("original"),
+    )
     require(
         [n.attrib for n in events(updated)] == [n.attrib for n in dest],
         "Breakpoint round-trip failed",

@@ -28,6 +28,8 @@ Track, device, parameter and Arrangement clip indices start at zero. Bars start 
 | `device_automation_timing` | Recheck the saved breakpoints after accepting and saving in Live. |
 | `try_effect` | `track`, `effect`. Append a built-in audio effect. |
 | `device_parameters` | Read only. Supply `track` and `device`. Inspect raw ranges, parameter names and automation state. |
+| `favorite_devices` | Read a local Live collection (default red, `color=1`), with candidate instances on Arrangement tracks. |
+| `parameter_scale` | Ask Live to format positions without changing the control. Supply track, device, parameter, exact name and optionally up to 16 fractions from 0 to 1. |
 | `try_parameter` | `track`, `device`, `parameter`, exact `name` and raw `value`. One enabled, unautomated top-level control at a time. |
 | `try_mute` / `try_clip_mute` | `track` and `clip`. Include `note_id` from `clip_notes` for individual MIDI notes. |
 
@@ -53,7 +55,16 @@ Example `changes` for the demonstration clip, after checking IDs
 
 ### Beat-accurate breakpoints on existing devices
 
-Supported top-level controls include Utility Output and Balance, Reverb Dry/Wet, Predelay, Decay Time, Room Size and Stereo Image, and Operator Filter Freq and Filter Res. The bridge uses an explicit mapping to saved XML fields. It does not guess mappings for other devices or third-party plug-ins.
+Supported top-level controls include Utility Output and Balance, Reverb Dry/Wet, Predelay, Decay Time, Room Size and Stereo Image, and Operator Filter Freq and Filter Res. EQ Eight has both banks of frequency, gain and Q plus Output and Scale. Chorus-Ensemble includes Rate, Amount, Feedback, HP Freq, Width, Warmth, Output and Dry/Wet. Multiband Dynamics includes crossovers, time scaling, amount, output and per-band gains, thresholds and timing. A band can be switched off or inactive in the current mode even when Live exposes a parameter. Confirm the effect by ear.
+
+#### Working with an unfamiliar plug-in
+
+1. Prefer `favorite_devices()`. This reads Live 12 collection XMP and the most recent local plug-in database checkpoint. It lists possible matches by device name, including the parent device for .adv presets. Verify the actual instance and format. The index can be stale and does not establish licensing or the active preset. Set `GLASS_STEPS_LIBRARY` to the User Library folder if detection fails. The bridge never scans binaries, authorizes a plug-in or changes the collection.
+2. Inspect the loaded top-level device using `device_parameters`. Look at the current value, `$display`, original name, availability and automation state. For a missing knob use [Live Configure](https://www.ableton.com/en/live-manual/12/working-with-instruments-and-effects/#plug-in-configure-mode) on the copy, move the control in the plug-in, exit Configure, save and rescan. A mapped top-level Rack Macro can expose a nested control. Check everything assigned to that macro. Controls private to the plug-in GUI remain unavailable.
+3. For a static trial, call `parameter_scale` and pass one returned raw value to `try_parameter`. VSTs sometimes report a switch as a continuous float. Inspect the displayed choices and avoid interpolating switches. A readout can have a nonlinear scale. Prefer a small audible trial. Return to A if the intended effect is unclear.
+4. For an envelope, use the saved units from `automation_targets` and the version procedure below. The bridge matches configured VST2/VST3 float slots by saved plug-in, unique control name, parameter ID and automation target. It accepts a normalized internal range and a finite increasing saved range. Never infer the saved range from the displayed text. For example, kHs Attack at raw 0.5 shows 0% and has a saved value of 0. Wider Amount at raw 0.5 shows 100% and stores 0.5.
+
+Only track-level instances are addressed. Missing slots, ambiguous IDs or names, uninitialized values, overrides and unsupported or curved lanes can appear under `blocked`. A missing slot may require adjusting the control and saving the copy again. A VST comparison also requires sampled movement. A very short pulse can fall between samples. Reopen A and revert if verification fails. No vendor-specific code, arbitrary XML paths, hidden plug-in state edits or new Remote Script are required.
 
 Save the verified working copy in Live before staging an idea. This path reads the saved Live 12.4 XML. Unsaved changes cannot be inferred from it. Each audition creates a new `Automation-…als` beside the saved working copy, sharing its project media. The original and baseline files are never rewritten by the companion. Keep a single controller active and allow time for the Set and plug-ins to reload. Opening a version clears Live’s undo history.
 

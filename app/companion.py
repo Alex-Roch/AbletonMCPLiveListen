@@ -3,6 +3,7 @@
 # The pinned import path and no-auto-install setting must precede upstream imports.
 
 import argparse
+import favorites
 import asyncio
 import base64
 import hashlib
@@ -124,6 +125,7 @@ app = MCPServer(
         "Listen first in context using listen then hear in 4-second blocks. "
         "Use clip_notes then try_edit_notes for existing phrases, try_instrument for a new voice, try_midi for an empty gap, try_effect or "
         "device_parameters then try_parameter. Use try_automation for a new Utility envelope. "
+        "Prefer favorite_devices candidates. Inspect unfamiliar plug-ins with device_parameters. "
         "For existing devices, save the copy first. Call automation_targets and stage_device_automation, "
         "open the returned Set, then compare_device_automation. Keep there or reopen the baseline to revert. "
         "Hear both takes and call decision before the next idea. "
@@ -387,10 +389,57 @@ async def try_effect(
 
 
 @app.tool()
-async def device_parameters(track: int, device: int) -> dict:
-    """Read raw values, ranges and automation state for a top-level device. Zero-based indices."""
+async def favorite_devices(color: int = 1) -> dict:
+    """Read Live's local collection (1 red through 7 gray) and matching top-level track devices. Name matches are hints only."""
     async with lock:
-        return edits.parameters(live(), track, device)
+        return favorites.discover(live(), color)
+
+
+@app.tool()
+async def device_parameters(track: int, device: int) -> dict:
+    """Inspect any loaded top-level device, including unfamiliar VSTs. Use raw values for try_parameter, saved units from automation_targets for envelopes."""
+    async with lock:
+        info = edits.parameters(live(), track, device)
+        for p in info["parameters"]:
+            p["can_try"] = bool(
+                p["is_enabled"] and p["automation_state"] == 0 and p["max"] > p["min"]
+            )
+        if info["device"]["class_name"] == "PluginDevice":
+            info["hint"] = (
+                "Missing control? Use Live Configure on the copy, move the plug-in control, exit Configure and save. Or expose it on a Rack Macro."
+            )
+        return info
+
+
+@app.tool()
+async def parameter_scale(
+    track: int,
+    device: int,
+    parameter: int,
+    name: str,
+    fractions: list[float] | None = None,
+) -> dict:
+    """Read Live's display strings at up to 16 positions (0 to 1) without moving a knob. For try_parameter only. Automation has separate saved units."""
+    async with lock:
+        b = live()
+        p = edits.at(edits.parameters(b, track, device)["parameters"], parameter)
+        require(p["name"] == name and p["max"] > p["min"], "Check name and range")
+        if fractions is None:
+            fractions = [0, 0.25, 0.5, 0.75, 1]
+        require(
+            1 <= len(fractions) <= 16 and all(0 <= f <= 1 for f in fractions),
+            "Supply 1 to 16 fractions in [0,1]",
+        )
+        scale = []
+        for f in fractions:
+            val = p["min"] + (p["max"] - p["min"]) * f
+            if p["is_quantized"]:
+                val = round(val)
+            display = b.client.send_command(
+                "lom_call", dict(path=edits.ref(p), method="str_for_value", args=[val])
+            )["result"]
+            scale.append(dict(fraction=f, value=val, display=display))
+        return dict(parameter=p, scale=scale)
 
 
 @app.tool()
@@ -428,7 +477,7 @@ class Breakpoint(BaseModel):
 
 @app.tool()
 async def automation_targets(session: str, track: int, device: int) -> dict:
-    """Read supported parameter indices and stored units, absolute envelope beats and SHA. Save the working copy first."""
+    """Read stock, Rack Macro and configured VST float targets, saved units, blocked reasons, absolute beats and Set hash. Save the copy first."""
     async with lock:
         return versions.targets(bind(live(), session), track, device)
 

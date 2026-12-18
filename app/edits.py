@@ -28,6 +28,7 @@ EFFECTS = (
     "Echo",
     "Auto Filter",
     "Chorus-Ensemble",
+    "Multiband Dynamics",
     "Utility",
     "EQ Eight",
     "Saturator",
@@ -35,7 +36,9 @@ EFFECTS = (
     "Drum Buss",
     "Phaser-Flanger",
 )
-PARAMS = "name min max value is_enabled automation_state is_quantized"
+PARAMS = (
+    "name original_name min max value is_enabled automation_state is_quantized $display"
+)
 
 
 def ref(obj):
@@ -49,7 +52,7 @@ def at(rows, index):
 
 def parameters(b, track, device):
     t = at(b.get("live_set tracks", "name"), track)
-    d = at(b.get(ref(t) + " devices", "name class_name"), device)
+    d = at(b.get(ref(t) + " devices", "name class_name class_display_name"), device)
     rows = b.get(ref(d) + " parameters", PARAMS)
     return dict(
         track=t, device=d, parameters=[dict(index=i, **p) for i, p in enumerate(rows)]

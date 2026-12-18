@@ -221,6 +221,8 @@ def test_stdio():
                     "try_midi",
                     "try_effect",
                     "device_parameters",
+                    "favorite_devices",
+                    "parameter_scale",
                     "try_parameter",
                     "try_edit_notes",
                     "try_automation",
