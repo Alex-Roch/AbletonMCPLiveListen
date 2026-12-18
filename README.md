@@ -20,6 +20,8 @@ Track, device, parameter and Arrangement clip indices start at zero. Bars start 
 | --- | --- |
 | `try_instrument` | `instrument`, `name`, `notes`. Add a new MIDI track, set its fader to 0.62 raw, insert a built-in instrument and write a phrase. |
 | `try_midi` | `track`, `name`, `notes`. Create a clip covering exactly the audition bars in an empty Arrangement gap on a MIDI track with audio output. |
+| `try_edit_notes` | `track`, `clip`, `changes`. Patch notes by ID in an existing MIDI clip. Read `clip_notes` before choosing the notes. |
+| `try_automation` | `track`, `name`, `points`. Record a new editable Utility Balance or Output envelope on an existing track with audio output. |
 | `try_effect` | `track`, `effect`. Append a built-in audio effect. |
 | `device_parameters` | Read only. Supply `track` and `device`. Inspect raw ranges, parameter names and automation state. |
 | `try_parameter` | `track`, `device`, `parameter`, exact `name` and raw `value`. One enabled, unautomated top-level control at a time. |
@@ -33,6 +35,30 @@ Example `notes` payload for a two-note pickup
 ```
 
 The allowlists in [edits.py](app/edits.py) include Operator, Drift, Reverb, Delay and Auto Filter. Check the installed browser and edition. No Max for Live dependency. Avoid changing tempo or meter within a pass. Automated, modulated or changing parameters and very large Sets can invalidate a comparison. A silent baseline cannot support an A/B audition. Use the separate study fixture for a blank Set.
+
+### Working inside an existing clip
+
+Use `clip_notes` on the active copy. Choose an unmuted MIDI clip that starts at its first beat and plays through once. Supply 1–128 distinct IDs from that read, each with a change to pitch, start_time, duration, velocity or probability. Cover both positions in the audition. Note times are relative to the clip. The bridge rejects same-pitch overlaps, stale IDs and out-of-range edits. It modifies the existing note objects in place, checks the entire note list and stores the original fields for the inverse.
+
+Example `changes` for the demonstration clip, after checking IDs
+
+```json
+[{"note_id":9,"start_time":12.55,"duration":0.46,"velocity":76},
+ {"note_id":10,"pitch":74,"start_time":13.25,"duration":0.78,"velocity":79}]
+```
+
+### Writing Arrangement automation
+
+Leave the transport stopped, all tracks disarmed and controllers idle. Choose `Balance` (−1 left through +1 right) or `Output` (−1 through 0, raw attenuation). Use 3–64 points in quarter notes **from the audition start**. Start and end at neutral at the exact range boundaries. Allow at least 200 ms per segment. Include a neutral lead-in and landing for timing margin. For example, over two 4/4 bars use `name="Output"` and these `points`
+
+```json
+[{"time":0,"value":0},{"time":2,"value":0},{"time":2.5,"value":-0.31},
+ {"time":3.58,"value":-0.31},{"time":4,"value":0},{"time":8,"value":0}]
+```
+
+The bridge appends one neutral Utility and uses upstream `record_automation` in real time. Upstream `write_arrangement_automation` replaces clips, so the companion avoids that path. Playback sampling during take B checks for audible-range movement in the requested direction. MIDI and existing automation lanes are left in place. Reverting removes the verified new Utility and its envelope. A kept pass leaves a separately editable device. Existing envelopes cannot be reconstructed through this workflow. Avoid touching the new device or envelope until the decision is complete. Changes between playback samples can go undetected.
+
+Expect timing variation with Live and host load. The tested level move landed about 135 ms late on return to neutral. Leave space for that variation and use MIDI edits for precise attacks.
 
 ## Windows setup
 

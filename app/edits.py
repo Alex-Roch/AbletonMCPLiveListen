@@ -6,6 +6,8 @@ import uuid
 from pathlib import Path
 
 import anyio
+import note_edits
+import automation
 from MCP_Server import extended_tools as upstream
 from bridge import check_copy, CLIP
 from listening import compare, require, Range, save
@@ -86,6 +88,11 @@ def prepare(b, spec, span):
         return dict(tracks=[r["$id"] for r in rows])
     t = at(rows, spec["track"])
     require(t["has_audio_output"] is True, "Choose a track with audio output")
+    if kind == "notes":
+        require(spec["clip"] >= 0 and t["has_midi_input"] is True, "Choose a MIDI clip")
+        before = b.notes(spec["track"], spec["clip"])
+        note_edits.plan(before, spec["changes"], span)
+        return before
     if kind == "midi":
         require(t["has_midi_input"] is True, "Need a MIDI track")
         clips = b.get(ref(t) + " arrangement_clips", CLIP)
@@ -98,7 +105,11 @@ def prepare(b, spec, span):
             "Occupied Arrangement range",
         )
         return dict(track=t, clips=clips)
-    if kind == "effect":
+    if kind == "automation":
+        automation.validate(spec, span)
+        automation.unarmed(b)
+        spec["effect"] = "Utility"
+    if kind in ("effect", "automation"):
         require(spec["effect"] in EFFECTS, "Unsupported stock audio effect")
         return dict(track=t, devices=b.get(ref(t) + " devices", "name class_name"))
     require(kind == "parameter", "Unknown edit")
@@ -129,6 +140,8 @@ def call(b, path, method, *args):
 def apply(b, tx):
     spec, old = tx["spec"], tx["before"]
     kind = spec["kind"]
+    if kind == "notes":
+        return note_edits.write(b, tx)
     if kind == "parameter":
         p = old["parameter"]
         set_value(b, ref(p), spec["value"])
@@ -167,7 +180,7 @@ def apply(b, tx):
             ][0]
         else:
             t = old["track"]
-        if kind == "effect":
+        if kind in ("effect", "automation"):
             tx["owned"] = upstream.insert_devices(ref(t), [[spec["effect"]]])[0][0]
             return
         clip = call(b, ref(t), "create_midi_clip", spec["start"], spec["length"])[
@@ -185,6 +198,10 @@ def apply(b, tx):
 def readback(b, tx):
     spec = tx["spec"]
     i, kind = spec["track"], spec["kind"]
+    if kind == "notes":
+        current = note_edits.read(b, tx)
+        require(note_edits.equivalent(current, tx["planned"]), "MIDI readback changed")
+        return current
     t = at(b.get("live_set tracks", "name"), i)
     require(
         t["$id"]
@@ -201,7 +218,7 @@ def readback(b, tx):
             "Parameter readback failed",
         )
         return p
-    if kind == "effect":
+    if kind in ("effect", "automation"):
         devices = b.get(ref(t) + " devices", "name class_name")
         require(
             devices[:-1] == tx["before"]["devices"]
@@ -209,6 +226,13 @@ def readback(b, tx):
             and devices[-1]["name"] == spec["effect"],
             "Effect readback failed",
         )
+        if kind == "automation":
+            p = b.get(ref(tx["lane"]), "name automation_state")
+            require(
+                p["name"] == spec["name"] and p["automation_state"] == 1,
+                "Automation is missing or overridden",
+            )
+            return dict(device=devices[-1], index=len(devices) - 1, lane=p)
         return dict(device=devices[-1], index=len(devices) - 1)
     if kind == "instrument":
         devices = b.get(ref(t) + " devices", "name")
@@ -262,7 +286,9 @@ def restore(b, tx):
             and readback(b, tx) == tx["after"],
             "Changed since audition. Inspect before rollback.",
         )
-    if kind == "parameter":
+    if kind == "notes":
+        note_edits.write(b, tx, inverse=True)
+    elif kind == "parameter":
         p = old["parameter"]
         now = b.get(ref(p), "value automation_state")
         require(
@@ -293,7 +319,7 @@ def restore(b, tx):
                     "delete_clip",
                     upstream.ref("id " + str(tx["owned"])),
                 )
-            elif kind == "effect":
+            elif kind in ("effect", "automation"):
                 devices = b.get(ref(old["track"]) + " devices", "name class_name")
                 require(
                     devices[:-1] == old["devices"]
@@ -334,6 +360,8 @@ async def audition_edit(b, spec, bar, bars, intent):
         view=b.state()["view"],
         before=prepare(b, spec, span),
     )
+    if spec["kind"] == "notes":
+        tx["planned"] = note_edits.plan(tx["before"], spec["changes"], span)
     a = await b.capture(bar, bars, 1, 0)
     require(
         b.fingerprint() == tx["initial"] and prepare(b, spec, span) == tx["before"],
@@ -342,10 +370,21 @@ async def audition_edit(b, spec, bar, bars, intent):
     save(b.folder / (ticket + "-plan.json"), tx)
     try:
         apply(b, tx)
+        automated = spec["kind"] == "automation"
+        if automated:
+            await automation.record(b, tx)
         tx["after"] = readback(b, tx)
         tx["state"] = b.fingerprint(expected_view=tx["view"])
         save(b.folder / (ticket + ".json"), tx)
-        take = await b.capture(bar, bars, 1, 0, restore_view=tx["view"])
+        if automated:
+            tx["playback"] = []
+            b.observe_lane = (tx["lane"]["$id"], tx["playback"])
+        try:
+            take = await b.capture(bar, bars, 1, 0, restore_view=tx["view"])
+        finally:
+            b.observe_lane = None
+        if automated:
+            automation.verify_playback(tx)
         resolve(b, tx, "keep")
         comparison = compare(
             Path(a["directory"]), Path(take["directory"]), matched=True
@@ -362,6 +401,10 @@ async def audition_edit(b, spec, bar, bars, intent):
             comparison=comparison,
             ready=time.time(),
         )
+        if automated:
+            pair["automation"] = {
+                k: tx[k] for k in ("recorded", "write_seconds", "playback")
+            }
         save(b.folder / (ticket + "-pair.json"), pair)
         return pair
     except BaseException:

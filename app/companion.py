@@ -121,8 +121,9 @@ app = MCPServer(
         "Call new_destination and use Live File > Save Live Set As to its exact save_as path. "
         "Check remix_status again. Do not use study on an existing song. "
         "Listen first in context using listen then hear in 4-second blocks. "
-        "Use try_instrument for a new voice, try_midi for an empty gap, try_effect or "
-        "device_parameters then try_parameter. Hear both takes and call decision before the next idea. "
+        "Use clip_notes then try_edit_notes for existing phrases, try_instrument for a new voice, try_midi for an empty gap, try_effect or "
+        "device_parameters then try_parameter. Use try_automation for a new Utility envelope. "
+        "Hear both takes and call decision before the next idea. "
         "Revert ambiguous edits. "
         "Report measurements only unless actual audio reached you. Save only the verified remix copy."
     ),
@@ -260,6 +261,68 @@ class Note(BaseModel):
     velocity: int = Field(ge=1, le=127, strict=True)
     start_time: float = Field(ge=0)
     duration: float = Field(gt=0)
+
+
+class Point(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    time: float = Field(ge=0)
+    value: float = Field(ge=-1, le=1)
+
+
+@app.tool()
+async def try_automation(
+    session: str,
+    track: int,
+    name: str,
+    points: list[Point],
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Record editable Arrangement automation on a fresh Utility effect. Balance (-1 left, +1 right) or Output (-1 to 0 raw attenuation). Pass time/value points in quarter notes relative to the audition, first and last at zero value at both boundaries. Leave tracks disarmed. Hear A/B then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="automation",
+        track=track,
+        name=name,
+        points=[p.model_dump() for p in points],
+    )
+
+
+class NotePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    note_id: int = Field(ge=0, strict=True)
+    pitch: int | None = Field(default=None, ge=0, le=127, strict=True)
+    velocity: int | None = Field(default=None, ge=1, le=127, strict=True)
+    start_time: float | None = Field(default=None, ge=0)
+    duration: float | None = Field(default=None, gt=0)
+    probability: float | None = Field(default=None, ge=0, le=1)
+
+
+@app.tool()
+async def try_edit_notes(
+    session: str,
+    track: int,
+    clip: int,
+    changes: list[NotePatch],
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Modify existing Arrangement notes by note_id from clip_notes. Include only fields to change. Times in quarter notes from clip start. Use a single-pass clip and cover both old and new notes. Hear A/B then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="notes",
+        track=track,
+        clip=clip,
+        changes=[p.model_dump(exclude_none=True) for p in changes],
+    )
 
 
 async def new_edit(session, bar, bars, intent, **spec):

@@ -56,6 +56,9 @@ def stable(v):
 
 
 class Bridge:
+    automation_pass = None
+    observe_lane = None
+
     def __init__(self, folder=None, expected=None):
         self.folder = folder
         self.expected = expected
@@ -106,6 +109,8 @@ class Bridge:
         creating = starting = False
         if not journal.is_read_only(kind, params):
             s = self.song()
+            if self.automation_pass is not None:
+                return self.automation_pass.send(kind, params, s, kwargs)
             if self.taking:
                 require(
                     path_for(s) == self.expected and s["$id"] == self.song_id,
@@ -165,6 +170,18 @@ class Bridge:
         if starting:
             self.owns_transport = True
         result = self.client.send_command(kind, params, **kwargs)
+        if (
+            self.taking
+            and self.observe_lane is not None
+            and self.owns_transport
+            and kind == "lom_get"
+            and params.get("path") == "live_set"
+            and result.get("is_playing")
+            and "current_song_time" in result
+        ):
+            lane, samples = self.observe_lane
+            value = self.get("id " + str(lane), "value")["value"]
+            samples.append([result["current_song_time"], value])
         if self.taking and any(
             x["params"].get("method") == "stop_playing" for x in steps
         ):

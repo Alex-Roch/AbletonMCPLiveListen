@@ -222,6 +222,8 @@ def test_stdio():
                     "try_effect",
                     "device_parameters",
                     "try_parameter",
+                    "try_edit_notes",
+                    "try_automation",
                 } <= names
                 assert not {"lom_set_property", "run_batch", "undo"} & names
 
