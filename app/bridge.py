@@ -239,7 +239,7 @@ class Bridge:
                 )
         return state
 
-    def fingerprint(self, target=None, *, expected_view=None):
+    def fingerprint(self, target=None, *, expected_view=None, configuring=None):
         """Detect visible Arrangement changes within a pass. Never authorize reuse across turns."""
         state = self.inspect()
         if expected_view is not None:
@@ -255,6 +255,8 @@ class Bridge:
                     p + " mixer_device " + param, "value automation_state"
                 )
             for device in t["devices"]:
+                if configuring is not None and device["$id"] == configuring:
+                    continue
                 device["parameters"] = self.get(
                     "id " + str(device["$id"]) + " parameters",
                     "name value automation_state",
@@ -379,13 +381,20 @@ class Bridge:
                 stable(before[name]) == stable(now[name]),
                 "State changed during capture. Inspect " + name,
             )
-        for k in (
-            "detail_clip",
-            "selected_scene",
-            "highlighted_clip_slot",
-        ):
+        wanted = before["view"]["selected_track"]
+        current = self.get("live_set view", "selected_track")["selected_track"]
+        if current != wanted and isinstance(wanted, dict) and isinstance(current, dict):
+            extended_tools.select_again(
+                current["$id"], wanted["$id"], extended_tools.batch
+            )
+        # Selecting a different track can clear detail_clip. Restore it last.
+        for k in ("selected_scene", "highlighted_clip_slot", "detail_clip"):
             val = before["view"][k]
-            if val != now["view"][k] and isinstance(val, dict) and "$id" in val:
+            if (
+                isinstance(val, dict)
+                and "$id" in val
+                and val != self.get("live_set view", k)[k]
+            ):
                 self.send_command(
                     "lom_set",
                     dict(
@@ -394,12 +403,6 @@ class Bridge:
                         value=extended_tools.ref("id " + str(val["$id"])),
                     ),
                 )
-        wanted = before["view"]["selected_track"]
-        current = self.get("live_set view", "selected_track")["selected_track"]
-        if current != wanted and isinstance(wanted, dict) and isinstance(current, dict):
-            extended_tools.select_again(
-                current["$id"], wanted["$id"], extended_tools.batch
-            )
         now = self.state()
         for key in ("current_song_time", "start_time"):
             if abs(before["song"][key] - now["song"][key]) < 0.001:

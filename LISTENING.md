@@ -64,3 +64,16 @@ Real Live 12.4 Suite, isolated copy, 120 BPM, 4/4. Heard the eight-bar source, t
 Attack moved from 0.5 to 0.075 in Live. Wider reached raw 0.5. Both VST3 rollbacks matched the saved file and all envelope hashes. The seven chorus points survived a Live save with 0 ms measured stored timing error. This measures event positions, not sample-accurate plug-in response. The eight-bar replay after the chorus edit retained the crisp backbeat. The first upstream file read ran into Windows sharing locks. The companion waited for release and validated the resulting stereo WAVs. EQ Eight and Multiband Dynamics had target discovery checks only. VST2 and renamed Rack Macro mappings have synthetic coverage only.
 
 A fresh local Codex thread found all 24 tools, matched both plug-ins and three stock effects, checked the saved chorus timing and retrieved a byte-identical stereo block. Live was stopped with no open decision.
+
+## Browser loading and Configure
+
+I used a new saved copy of the eight-bar study in Live 12.4 Suite. I listened to stereo Main recordings, including replays in reverse order. All four primary comparisons aligned at zero measured lag with no full-scale samples. The names below refer to local A/B WAVs. Capture and time since last primary delivery are separate. The latter includes any extra replay or Set switch.
+
+| Pair and bars | Intent and audible result | Decision | RMS change | Capture A / B | Delivery to decision |
+| --- | --- | --- | ---: | ---: | ---: |
+| delay • 3–4 | Extend the high answer with stock Delay. Repeats spilled onto the next chord and filled a useful pause. | Revert, high | +0.068 dB | 8.09 / 8.02 s | 19.05 s |
+| proq • 3–4 | Bring the rim down slightly using Pro-Q 4 Output Level at −1.32 dB. The attack remained crisp and the high pickup came through. | Keep, medium | −0.103 dB | 8.06 / 8.21 s | 21.51 s |
+| serum • 1–4 | Add a four-note midrange response using Serum 2 with a 50 ms Env 1 Attack. The buzzing horn-like stabs distracted from the high notes, especially in the last two bars. | Revert, high | +0.127 dB | 10.22 / 10.18 s | 47.21 s |
+| rimboost • 3–4 | Automate the newly exposed Output Level to accent beat four in bar four. The additional landing comparison across bars 4–5 made the pickup harder to follow. | Revert, medium | +0.074 dB | 8.10 / 8.14 s | 63.71 s |
+
+Both VST3 instances initially exposed only Device On. I operated Live Configure and the actual plug-in editors through computer-use. The MCP bridge verified the added control on each instance. The six staged Pro-Q points had zero stored timing error and the parameter moved during playback. Reopening the earlier version restored the full envelope hash and fixed trim. The first Serum comparison and subsequent track rollback revealed a Detail View selection mismatch. Restoring the track before the clip, retrying the capture and verifying the already-removed track resolved it. The initial Windows recording read was retried after the file lock cleared.

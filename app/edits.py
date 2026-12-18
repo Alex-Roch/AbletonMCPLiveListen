@@ -7,6 +7,8 @@ from pathlib import Path
 
 import anyio
 import note_edits
+import plugins
+import json
 import automation
 from MCP_Server import extended_tools as upstream
 from bridge import check_copy, CLIP
@@ -86,7 +88,10 @@ def prepare(b, spec, span):
         phrase(spec["notes"], span.measure * span.bars)
         spec.update(start=span.start, length=span.measure * span.bars)
     if kind == "instrument":
-        require(spec["instrument"] in INSTRUMENTS, "Unsupported stock instrument")
+        require(
+            "plugin" in spec or spec["instrument"] in INSTRUMENTS,
+            "Unsupported stock instrument",
+        )
         spec["track"] = len(rows)
         return dict(tracks=[r["$id"] for r in rows])
     t = at(rows, spec["track"])
@@ -113,7 +118,10 @@ def prepare(b, spec, span):
         automation.unarmed(b)
         spec["effect"] = "Utility"
     if kind in ("effect", "automation"):
-        require(spec["effect"] in EFFECTS, "Unsupported stock audio effect")
+        require(
+            "plugin" in spec or spec["effect"] in EFFECTS,
+            "Unsupported stock audio effect",
+        )
         return dict(track=t, devices=b.get(ref(t) + " devices", "name class_name"))
     require(kind == "parameter", "Unknown edit")
     info = parameters(b, spec["track"], spec["device"])
@@ -134,6 +142,17 @@ def prepare(b, spec, span):
 
 def set_value(b, path, value, prop="value"):
     b.send_command("lom_set", dict(path=path, property=prop, value=value))
+
+
+def focus_plugin(b, info):
+    require(info["device"]["class_name"] == "PluginDevice", "Choose a plug-in instance")
+    set_value(b, "live_set view", upstream.ref(ref(info["track"])), "selected_track")
+    call(b, "live_set view", "select_device", upstream.ref(ref(info["device"])))
+    require(
+        b.get("live_set view", "selected_track")["selected_track"]["$id"]
+        == info["track"]["$id"],
+        "Live selection changed",
+    )
 
 
 def call(b, path, method, *args):
@@ -178,24 +197,31 @@ def apply(b, tx):
             tx["owned"] = t["$id"]
             set_value(b, ref(t), spec["name"], "name")
             set_value(b, ref(t) + " mixer_device volume", 0.62)
+            if "plugin" in spec:
+                return
             tx["instrument"] = upstream.insert_devices(ref(t), [[spec["instrument"]]])[
                 0
             ][0]
         else:
             t = old["track"]
         if kind in ("effect", "automation"):
+            if "plugin" in spec:
+                return
             tx["owned"] = upstream.insert_devices(ref(t), [[spec["effect"]]])[0][0]
             return
-        clip = call(b, ref(t), "create_midi_clip", spec["start"], spec["length"])[
-            "result"
-        ]
-        tx["clip"] = clip["$id"]
-        tx.setdefault("owned", tx["clip"])
-        set_value(b, ref(clip), spec["name"], "name")
-        b.send_command(
-            "clip_write_notes",
-            dict(clip_path=ref(clip), mode="add", notes=spec["notes"]),
-        )
+        write_phrase(b, tx, t)
+
+
+def write_phrase(b, tx, t):
+    spec = tx["spec"]
+    clip = call(b, ref(t), "create_midi_clip", spec["start"], spec["length"])["result"]
+    tx["clip"] = clip["$id"]
+    tx.setdefault("owned", tx["clip"])
+    set_value(b, ref(clip), spec["name"], "name")
+    b.send_command(
+        "clip_write_notes",
+        dict(clip_path=ref(clip), mode="add", notes=spec["notes"]),
+    )
 
 
 def readback(b, tx):
@@ -330,12 +356,36 @@ def restore(b, tx):
                     "Device changed",
                 )
                 call(b, ref(old["track"]), "delete_device", len(devices) - 1)
+    return verify_inverse(b, tx)
+
+
+def verify_inverse(b, tx):
+    # Live clears Detail View when deleting an unrelated temporary track.
+    require(
+        b.fingerprint(expected_view=tx["view"]) == tx["initial"],
+        "Check restored state in the copy",
+    )
+    current = b.state()
+    if current["view"] != tx["view"]:
+        current["view"] = tx["view"]
+        b.verify_restore(current)
     require(b.fingerprint() == tx["initial"], "Check restored state in the copy")
-    return dict(restored=kind, verified=True)
+    return dict(restored=tx["spec"]["kind"], verified=True)
 
 
 def resolve(b, tx, choice):
     check_copy(b.song(), b.expected)
+    # Retry verification if Live already removed the owned track before a
+    # selection restoration failed. Never issue another delete in this case.
+    if (
+        choice != "keep"
+        and tx["spec"]["kind"] == "instrument"
+        and str(b.expected) == tx["set"]
+        and b.song()["$id"] == tx["song"]
+        and [t["$id"] for t in b.get("live_set tracks", "name")]
+        == tx["before"]["tracks"]
+    ):
+        return verify_inverse(b, tx)
     require(
         str(b.expected) == tx["set"]
         and b.song()["$id"] == tx["song"]
@@ -373,46 +423,133 @@ async def audition_edit(b, spec, bar, bars, intent):
     save(b.folder / (ticket + "-plan.json"), tx)
     try:
         apply(b, tx)
+        if "plugin" in spec:
+            with upstream.playhead_put_back(), upstream.arms_put_back():
+                track = await plugins.load(b, tx)
+                if spec["kind"] == "instrument":
+                    write_phrase(b, tx, track)
+            if spec["configure"]:
+                tx["after"] = readback(b, tx)
+                pos = 0 if spec["kind"] == "instrument" else tx["after"]["index"]
+                original = parameters(b, spec["track"], pos)
+                focus_plugin(b, original)
+                tx.update(
+                    device=pos,
+                    original=original,
+                    ticket=ticket,
+                    a=a,
+                    bar=bar,
+                    bars=bars,
+                    intent=intent,
+                    scope=b.fingerprint(
+                        expected_view=tx["view"], configuring=original["device"]["$id"]
+                    ),
+                )
+                save(b.folder / (ticket + "-configure.json"), tx)
+                return dict(
+                    ticket=ticket,
+                    track=spec["track"],
+                    device=pos,
+                    before=original,
+                    next_step="Use computer-use in Device View. Expand the selected plug-in’s triangle, enable Configure, adjust one hidden control in the editor, exit Configure, inspect device_parameters then complete_plugin. Do not save yet.",
+                )
         automated = spec["kind"] == "automation"
         if automated:
             await automation.record(b, tx)
-        tx["after"] = readback(b, tx)
-        tx["state"] = b.fingerprint(expected_view=tx["view"])
-        save(b.folder / (ticket + ".json"), tx)
-        if automated:
-            tx["playback"] = []
-            b.observe_lane = (tx["lane"]["$id"], tx["playback"])
-        try:
-            take = await b.capture(bar, bars, 1, 0, restore_view=tx["view"])
-        finally:
-            b.observe_lane = None
-        if automated:
-            automation.verify_playback(tx)
-        resolve(b, tx, "keep")
-        comparison = compare(
-            Path(a["directory"]), Path(take["directory"]), matched=True
-        )
-        pair = dict(
-            ticket=ticket,
-            intent=intent,
-            bar=bar,
-            bars=bars,
-            edit=spec,
-            object_id=tx["owned"],
-            a=a,
-            b=take,
-            comparison=comparison,
-            ready=time.time(),
-        )
-        if automated:
-            pair["automation"] = {
-                k: tx[k] for k in ("recorded", "write_seconds", "playback")
-            }
-        save(b.folder / (ticket + "-pair.json"), pair)
-        return pair
+        return await finish_pair(b, tx, ticket, a, bar, bars, intent)
     except BaseException:
         if "owned" in tx:
             with anyio.CancelScope(shield=True):
                 save(b.folder / (ticket + "-interrupted.json"), tx)
                 restore(b, tx)
         raise
+
+
+async def complete(b, ticket, expected, abort=False):
+    ticket = uuid.UUID(ticket).hex
+    path = b.folder / (ticket + "-configure.json")
+    require(
+        path.exists()
+        and not (b.folder / (ticket + "-decision.json")).exists()
+        and not (b.folder / (ticket + "-pair.json")).exists(),
+        "No open Configure step",
+    )
+    tx = json.loads(path.read_text(encoding="utf8"))
+    check_copy(b.song(), b.expected)
+    require(
+        tx["set"] == str(b.expected)
+        and tx["song"] == b.song()["$id"]
+        and readback(b, tx) == tx["after"]
+        and tx["scope"]
+        == b.fingerprint(
+            expected_view=tx["view"], configuring=tx["original"]["device"]["$id"]
+        ),
+        "Set or chain changed during Configure",
+    )
+    now = parameters(b, tx["spec"]["track"], tx["device"])
+    added = plugins.additions(tx["original"], now)
+    if abort:
+        state = b.state()
+        state["view"] = tx["view"]
+        b.verify_restore(state)
+        result = dict(decision="revert", rollback=restore(b, tx))
+        save(b.folder / (ticket + "-decision.json"), result)
+        return result
+    require(
+        expected
+        and len(added) == 1
+        and sum(
+            p["name"] == expected and p["is_enabled"] and p["automation_state"] == 0
+            for p in added
+        )
+        == 1,
+        "Expected one newly exposed control. Inspect device_parameters or rollback.",
+    )
+    tx["spec"]["exposed"] = added
+    return await finish_pair(
+        b, tx, ticket, tx["a"], tx["bar"], tx["bars"], tx["intent"]
+    )
+
+
+async def finish_pair(b, tx, ticket, a, bar, bars, intent):
+    spec = tx["spec"]
+    automated = spec["kind"] == "automation"
+    tx["after"] = readback(b, tx)
+    tx["state"] = b.fingerprint(expected_view=tx["view"])
+    checkpoint = b.folder / (ticket + ".json")
+    if checkpoint.exists() and "exposed" in spec:
+        require(
+            json.loads(checkpoint.read_text(encoding="utf8")) == tx,
+            "Retry changed. Roll back before another trial.",
+        )
+    else:
+        save(checkpoint, tx)
+    if automated:
+        tx["playback"] = []
+        b.observe_lane = (tx["lane"]["$id"], tx["playback"])
+    try:
+        take = await b.capture(bar, bars, 1, 0, restore_view=tx["view"])
+    finally:
+        b.observe_lane = None
+    if automated:
+        automation.verify_playback(tx)
+    resolve(b, tx, "keep")
+    comparison = compare(Path(a["directory"]), Path(take["directory"]), matched=True)
+    pair = dict(
+        ticket=ticket,
+        intent=intent,
+        bar=bar,
+        bars=bars,
+        edit=spec,
+        object_id=tx["owned"],
+        a=a,
+        b=take,
+        comparison=comparison,
+        ready=time.time(),
+    )
+    if automated:
+        pair["automation"] = {
+            k: tx[k] for k in ("recorded", "write_seconds", "playback")
+        }
+    save(b.folder / (ticket + "-pair.json"), pair)
+    return pair

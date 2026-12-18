@@ -27,6 +27,9 @@ Track, device, parameter and Arrangement clip indices start at zero. Bars start 
 | `compare_device_automation` | After opening the returned Set, capture B and verify the selected parameter and stored event times. |
 | `device_automation_timing` | Recheck the saved breakpoints after accepting and saving in Live. |
 | `try_effect` | `track`, `effect`. Append a built-in audio effect. |
+| `plugin_search` | Search Live by name. Use the returned name, vendor, role and exact browser URI. |
+| `try_plugin` | Supply `name`, `uri` and either a destination `track` for an effect or `notes` and optional `clip_name` for a new instrument track. Set `configure=true` to pause after A and insertion. |
+| `complete_plugin` | After Configure, pass `session`, `ticket` and the exact newly exposed parameter name as `expected`. Verifies the change and captures B. |
 | `device_parameters` | Read only. Supply `track` and `device`. Inspect raw ranges, parameter names and automation state. |
 | `favorite_devices` | Read a local Live collection (default red, `color=1`), with candidate instances on Arrangement tracks. |
 | `parameter_scale` | Ask Live to format positions without changing the control. Supply track, device, parameter, exact name and optionally up to 16 fractions from 0 to 1. |
@@ -52,6 +55,16 @@ Example `changes` for the demonstration clip, after checking IDs
 [{"note_id":9,"start_time":12.55,"duration":0.46,"velocity":76},
  {"note_id":10,"pitch":74,"start_time":13.25,"duration":0.78,"velocity":79}]
 ```
+
+### Loading a plug-in and exposing a hidden control
+
+> On a verified copy, listen to the section, then try a small trim on the rim with my favorite Pro-Q 4. Use plugin_search and try_plugin with configure=true. Use computer-use to expose Output Level, compare in context and revert if the pickup loses energy.
+
+1. Run `favorite_devices` and `plugin_search`. The latter joins up to 100 results from Live's Plug-Ins browser with the enabled local scan index by format, vendor and name. Missing or conflicting role information prevents loading. Use an already installed, trusted plug-in. No binary downloads, rescans or authorization steps are automated.
+2. Call `try_plugin` with the exact result. The bridge repeats the lookup immediately before loading. An instrument always gets a new MIDI track and editable Arrangement phrase. An effect must append to the verified chain. The default path records both takes. With `configure=true`, keep the same copy open and unsaved while the ticket is pending.
+3. For that pending ticket, use the computer-use skill to inspect Device View, confirm the instance and expand the triangle. Enable Configure, adjust one intended control in the editor and exit Configure. If the editor covers the button, hide it with the wrench. Locate each control from the current UI. The stdio server does not operate the mouse. This step requires GUI access and a plug-in that reports the gesture to Live.
+4. Compare `device_parameters` with the ticket's `before`. Pass the exact new name to `complete_plugin`. An unrelated edit, changed previous control or unexpected number of new controls blocks completion. For a failed exposure, exit Configure and call `rollback` in the same open Set. After completion hear both takes and call `decision`. A rejected instrument removes its own new track and phrase. A rejected effect removes the appended device.
+5. On an **existing** instance use a separate saved copy. Inspect before and after through `device_parameters`, restore the original displayed value after the gesture and save the copy before using saved envelopes. The two-step insertion ticket only owns a newly added device. Reopen the checkpoint to discard an existing instance's Configure changes. Never change default plug-in configurations or presets.
 
 ### Beat-accurate breakpoints on existing devices
 

@@ -45,17 +45,22 @@ def index(db):
         }
 
 
+def database():
+    db = (
+        Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        / "Ableton/Live Database/Live-plugins-1.db"
+    )
+    if not db.is_file():
+        db = Path.home() / "AppData/Local/Ableton/Live Database/Live-plugins-1.db"
+    return db
+
+
 def catalog(color=1, folder=None, db=None):
     require(1 <= color <= 7, "Choose a Live collection color from 1 to 7")
     if folder is None:
         folder = library() / "Ableton Folder Info/12"
     if db is None:
-        db = (
-            Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local"))
-            / "Ableton/Live Database/Live-plugins-1.db"
-        )
-        if not db.is_file():
-            db = Path.home() / "AppData/Local/Ableton/Live Database/Live-plugins-1.db"
+        db = database()
     warnings = []
     try:
         plugins = index(db)

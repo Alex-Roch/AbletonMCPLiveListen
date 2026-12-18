@@ -35,6 +35,7 @@ from cycle import audition, decide
 from groove import build
 import checks
 import edits
+import plugins
 import versions
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -125,7 +126,10 @@ app = MCPServer(
         "Listen first in context using listen then hear in 4-second blocks. "
         "Use clip_notes then try_edit_notes for existing phrases, try_instrument for a new voice, try_midi for an empty gap, try_effect or "
         "device_parameters then try_parameter. Use try_automation for a new Utility envelope. "
-        "Prefer favorite_devices candidates. Inspect unfamiliar plug-ins with device_parameters. "
+        "Prefer favorite_devices candidates. Use plugin_search and try_plugin for installed VSTs. "
+        "For a hidden knob on a new device use configure=True, interact with Configure via the UI then complete_plugin. "
+        "On existing instances compare device_parameters before and after Configure, restoring the original knob position before a trial. "
+        "Inspect unfamiliar plug-ins with device_parameters. "
         "For existing devices, save the copy first. Call automation_targets and stage_device_automation, "
         "open the returned Set, then compare_device_automation. Keep there or reopen the baseline to revert. "
         "Hear both takes and call decision before the next idea. "
@@ -389,6 +393,60 @@ async def try_effect(
 
 
 @app.tool()
+async def plugin_search(query: str) -> dict:
+    """Search installed VSTs by name. Return verified vendor, format, role and exact Live URI for try_plugin."""
+    async with lock:
+        return dict(plugins=[info for info, _ in await plugins.search(live(), query)])
+
+
+@app.tool()
+async def try_plugin(
+    session: str,
+    name: str,
+    uri: str,
+    bar: int,
+    bars: int,
+    intent: str,
+    track: int | None = None,
+    notes: list[Note] | None = None,
+    clip_name: str = "Answer",
+    configure: bool = False,
+) -> dict:
+    """Use exact plugin_search name and URI. Supply track for effects or notes for an instrument on a fresh track. configure=True pauses after insertion for a hidden control. Otherwise hear A/B and decide."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish previous audition")
+        info, _ = await plugins.exact(b, name, uri)
+        if info["kind"] == "instrument":
+            require(
+                track is None and notes,
+                "Supply notes only. Instruments always use a new track.",
+            )
+            spec = dict(
+                kind="instrument",
+                instrument=name,
+                name=clip_name,
+                notes=[n.model_dump() for n in notes],
+            )
+        else:
+            require(
+                track is not None and notes is None,
+                "Supply an effect destination track only",
+            )
+            spec = dict(kind="effect", track=track, effect=name)
+        return await edits.audition_edit(
+            b, dict(spec, plugin=info, configure=configure), bar, bars, intent
+        )
+
+
+@app.tool()
+async def complete_plugin(session: str, ticket: str, expected: str) -> dict:
+    """After exiting Configure, verify a newly exposed control by its exact device_parameters name and capture B. Hear both mixes before decision."""
+    async with lock:
+        return await edits.complete(bind(live(), session), ticket, expected)
+
+
+@app.tool()
 async def favorite_devices(color: int = 1) -> dict:
     """Read Live's local collection (1 red through 7 gray) and matching top-level track devices. Name matches are hints only."""
     async with lock:
@@ -529,7 +587,7 @@ def pending(b):
     return sorted(
         {
             p.name.split("-")[0]
-            for suffix in ("pair", "stage")
+            for suffix in ("pair", "stage", "configure")
             for p in b.folder.glob("*-" + suffix + ".json")
             if not p.with_name(p.name.replace("-" + suffix, "-decision")).exists()
         }
@@ -545,6 +603,10 @@ async def decision(
         b = bind(live(), session)
         if versions.file(b, ticket, "stage").exists():
             return versions.finish(b, ticket, choice, heard, confidence)
+        require(
+            versions.file(b, ticket, "pair").exists(),
+            "Finish Configure via complete_plugin or rollback first.",
+        )
         return decide(b, ticket, choice, heard, confidence)
 
 
@@ -558,6 +620,11 @@ async def rollback(session: str, ticket: str) -> dict:
                 b, ticket, "revert", "Earlier version retained.", "unrated"
             )
         if ticket in pending(b):
+            if (
+                versions.file(b, ticket, "configure").exists()
+                and not versions.file(b, ticket, "pair").exists()
+            ):
+                return await edits.complete(b, ticket, None, abort=True)
             return decide(
                 b,
                 ticket,
