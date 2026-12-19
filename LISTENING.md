@@ -103,3 +103,23 @@ Heard bars 1–8 in stereo, then two separate four-bar A/B pairs with the same q
 | 1–4 a3240217 / c6ebefa6 | Serum 2 Factory / Pluck / PL - Droplet Vibes. Verified the title in the editor. The hollow attack sounded like a second rim shot over the high lead. | Revert, high | +0.027 dB | 10.36 / 10.19 s | 14.52 s |
 
 Timing includes local delivery and tool overhead. These were timbre comparisons with ordinary MIDI notes.
+
+## Real Live 12.4 efficiency benchmark
+
+On the ten-track disposable study at 120 BPM, each run checked status, inspected the Arrangement, listed a Simpler's controls, read the rim clip and twice muted and restored its second note over bars 1–2. The original run used revision 646b118. Both optimized runs batched reads, paged text and used the same baseline for the second comparison.
+
+| Timed operation | Original | Optimized | Confirmation run |
+| --- | ---: | ---: | ---: |
+| Set inspection | 0.934 s | 0.065 s | 0.056 s |
+| First comparison | 20.369 s | 15.098 s | 15.147 s |
+| Second comparison | 19.958 s | 8.361 s | 8.136 s |
+| All eight handlers | 42.195 s | 24.417 s | 24.239 s |
+| Live requests | 924 | 326 | 326 |
+| MCP text bytes | 58,756 | 12,056 | 12,057 |
+| Real-time takes | 4 | 3 | 3 |
+
+These measurements exclude model time, audio delivery and fixture checks. Compact views return less detail. The text counts do not establish a token bill. Windows held the recordings briefly at stop. Checked reopen recovered them.
+
+The technical benchmark always restored the fixture. I separately heard the cached comparison from the first optimized run. The rim drops out on beat four of bar one, leaving the high answer exposed. It returns in bar two. Zero frames of lag, −0.069 dB. The cached A and fresh B reached the model as stereo audio.
+
+In a separate test I muted the same note, captured one bar and issued a single Live Undo. It restored the deleted MCP Rec master track and left the note muted. Redo restored the post-capture state. Targeted rollback recovered the original fingerprint. The automation override flag stayed off. This tested history order after resampling, not manual editing of a bend or envelope in Live's editor.

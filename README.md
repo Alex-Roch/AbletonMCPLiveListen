@@ -22,6 +22,31 @@ Use absolute paths in the tool call. Registration checks the open Set, distinct 
 4. Submit `decision(session,ticket,choice,heard,confidence)`. Choose `keep`, `refine` or `revert`. The last two restore the earlier version. Replay ambiguous comparisons or retain A. A pending pair blocks further auditions. `rollback` can recover a verified edit while the same Set and object IDs are still live. Stay in the same open Set except when following the saved-version workflow below.
 5. After several changes hear 8–16 bars again. Review longer arrangements in sections. Save only the verified copy. Keep original media available or use Collect All and Save on the copy for a portable project.
 
+## Low-overhead sessions
+
+> Use my open verified fork exclusively. Check status once and resume from project_recap. Inspect the overview, then only the relevant tracks. Use the direct tools and reuse=true while the mix is stable. Hear the section, audition one change at a time, and keep a short brief for next time. Stop for my input if the copy identity is uncertain.
+
+- `inspect_set()` returns track indices, clip counts, beat spans, devices and outputs. For a single track request `track=5`. `clip_notes` and `device_parameters` return paged rows in the listed column order. Use `offset`, `limit` and a parameter name `query`. Request `detail=true` for the former full responses, including IDs. This also works on listens and trials. Full evidence stays on disk.
+- `project_recap(session,limit=5)` summarizes prior decisions, including capture times and the interval from audio delivery to decision. This interval includes tool overhead. Supply `brief` to persist up to 800 characters of musical direction, constraints and next steps. History is shared by the reservation's versions. Verify current state before acting on it.
+- `listen` returns a take ID. A completed audition returns `a.take` and `b.take`. Use `hear(session,take,offset=0,blocks=2)` for up to eight seconds in one call. Each of up to four blocks carries at most four seconds. Check that all blocks actually arrive. Use one block at a time if necessary.
+- For a continuous, hands-off pass, set `reuse=true` on each listen and direct trial. One exact range is cached for at most 120 seconds on one connection. The key checks open Set identity, saved file timestamp and size, range, pre-roll, tail and visible state. The bridge verifies hashes of the listening file and report. A keep can promote B. A verified revert can reuse A. B is always freshly captured. Only skip hearing A again if that exact take is still in context.
+- Reuse defaults off. Calling `remix_status` clears the cache. Refresh after any human input, reload, patch change, sample replacement or uncertainty. The bridge cannot detect every nested control, free-running device, external signal, plug-in edit or envelope. Visible MIDI chance, velocity deviation and overridden automation disable reuse. A checked fingerprint still guards each edit.
+- Start with eight bars, one or two for a detail, four for a phrase or transition and longer for a section review. Batch a new instrument or preset and its MIDI in the same trial. No new screenshots are needed for ordinary direct edits.
+
+### Performance benchmark
+
+Use only the disposable 120 BPM study copy with Study Rim at track 5 and Study Glass at track 8. Leave Live stopped and give the benchmark exclusive control. The command edits a rim note twice, captures audio and verifies each inverse. It leaves local evidence, recording media and Live history. Close other bridge clients first.
+
+```powershell
+$root = Join-Path $env:LOCALAPPDATA 'GlassSteps'
+$env:GLASS_STEPS_RUNS = Join-Path $env:USERPROFILE 'Documents\Ableton\Remix Copies'
+$python = Join-Path $root 'work\upstream\.venv\Scripts\python.exe'
+$session = Read-Host 'Verified study session ID'
+& $python (Join-Path $root 'app\benchmark.py') --test-copy $session --reuse
+```
+
+Omit `--reuse` for fresh A on both trials. Totals cover the eight timed MCP handlers, excluding process startup, fixture assertions, audio transfer and reasoning. Calls count Python-to-Live requests. UTF-8 bytes measure the MCP text field only. See [measured results](LISTENING.md). No remote telemetry.
+
 ## Auditioning instrument presets
 
 1. Run `preset_search(query="Slide Pluck",source="live")` for Live Sounds or `preset_search(query="Droplet Vibes",source="serum")`. Narrow broad searches. Live searches the first 100 browser matches for .adg and .adv sounds. Serum searches .SerumPreset paths under Documents/Xfer/Serum 2 Presets/Presets. An optional exact tag filter reads local headers. Tags alone cannot confirm MPE response.
@@ -101,7 +126,7 @@ Open the exact returned Set, then call `compare_expression(session,ticket)`. Lis
 1. Run `favorite_devices` and `plugin_search`. The latter joins up to 100 results from Live's Plug-Ins browser with the enabled local scan index by format, vendor and name. Missing or conflicting role information prevents loading. Use an already installed, trusted plug-in. No binary downloads, rescans or authorization steps are automated.
 2. Call `try_plugin` with the exact result. The bridge repeats the lookup immediately before loading. An instrument always gets a new MIDI track and editable Arrangement phrase. An effect must append to the verified chain. The default path records both takes. With `configure=true`, keep the same copy open and unsaved while the ticket is pending.
 3. For that pending ticket, use the computer-use skill to inspect Device View, confirm the instance and expand the triangle. Enable Configure, adjust one intended control in the editor and exit Configure. If the editor covers the button, hide it with the wrench. Locate each control from the current UI. The stdio server does not operate the mouse. This step requires GUI access and a plug-in that reports the gesture to Live.
-4. Compare `device_parameters` with the ticket's `before`. Pass the exact new name to `complete_plugin`. An unrelated edit, changed previous control or unexpected number of new controls blocks completion. For a failed exposure, exit Configure and call `rollback` in the same open Set. After completion hear both takes and call `decision`. A rejected instrument removes its own new track and phrase. A rejected effect removes the appended device.
+4. Compare `device_parameters(detail=true)` with the ticket's `before`. Pass the exact new name to `complete_plugin`. An unrelated edit, changed previous control or unexpected number of new controls blocks completion. For a failed exposure, exit Configure and call `rollback` in the same open Set. After completion hear both takes and call `decision`. A rejected instrument removes its own new track and phrase. A rejected effect removes the appended device.
 5. On an **existing** instance use a separate saved copy. Inspect before and after through `device_parameters`, restore the original displayed value after the gesture and save the copy before using saved envelopes. The two-step insertion ticket only owns a newly added device. Reopen the checkpoint to discard an existing instance's Configure changes. Never change default plug-in configurations or presets.
 
 ### Beat-accurate breakpoints on existing devices

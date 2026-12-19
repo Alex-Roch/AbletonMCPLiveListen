@@ -8,6 +8,7 @@ from pathlib import Path
 import anyio
 import note_edits
 import plugins
+import efficient
 import presets
 import json
 import automation
@@ -416,7 +417,7 @@ async def audition_edit(b, spec, bar, bars, intent):
     )
     if spec["kind"] == "notes":
         tx["planned"] = note_edits.plan(tx["before"], spec["changes"], span)
-    a = await b.capture(bar, bars, 1, 0)
+    a = await efficient.baseline(b, bar, bars, 1, 0, tx["initial"])
     require(
         b.fingerprint() == tx["initial"] and prepare(b, spec, span) == tx["before"],
         "Baseline changed",
@@ -571,5 +572,6 @@ async def finish_pair(b, tx, ticket, a, bar, bars, intent):
         pair["automation"] = {
             k: tx[k] for k in ("recorded", "write_seconds", "playback")
         }
+    efficient.offer(b, pair, tx["state"])
     save(b.folder / (ticket + "-pair.json"), pair)
     return pair

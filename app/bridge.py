@@ -12,6 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 SONG = "file_path tempo signature_numerator signature_denominator is_playing record_mode session_record session_automation_record arrangement_overdub punch_in punch_out back_to_arranger loop loop_start loop_length current_song_time start_time metronome"
 TRACK = "name is_foldable mute solo arm implicit_arm can_be_armed current_monitoring_state input_routing_type input_routing_channel output_routing_type output_routing_channel"
+SONG += " re_enable_automation_enabled"
 CLIP = "name start_time end_time start_marker end_marker loop_start loop_end looping is_midi_clip muted is_recording"
 VIEW = "selected_track selected_scene highlighted_clip_slot detail_clip"
 
@@ -211,71 +212,125 @@ class Bridge:
         result = await self.inner.call_tool(name, args)
         return json.loads(result.content[0].text)
 
+    def read_many(self, requests):
+        """Bound each main-thread batch. No writes or arbitrary methods."""
+        out = []
+        for i in range(0, len(requests), 16):
+            chunk = requests[i : i + 16]
+            commands = [
+                dict(type="lom_get", params=dict(path=p, properties=fields.split()))
+                if fields
+                else dict(type="clip_get_notes", params=dict(clip_path=p))
+                for p, fields in chunk
+            ]
+            rows = self.client.send_command("batch", dict(commands=commands))["results"]
+            require(len(rows) == len(chunk), "Incomplete Live batch")
+            for (path, fields), row in zip(chunk, rows):
+                require(row["status"] == "success", "Read failed at " + path)
+                value = row["result"]
+                if not fields:
+                    value = value["notes"]
+                elif "items" in value:
+                    require(
+                        value["length"] == len(value["items"]),
+                        "Incomplete Live list at " + path,
+                    )
+                    value = value["items"]
+                out.append(value)
+        return out
+
     def state(self):
-        s = self.song()
-        tracks = self.get("live_set tracks", TRACK)
-        returns = self.get("live_set return_tracks", TRACK)
-        main = self.get("live_set master_track", TRACK)
         return dict(
-            song=s,
-            tracks=tracks,
-            returns=returns,
-            main=main,
-            view=self.get("live_set view", VIEW),
+            zip(
+                ("song", "tracks", "returns", "main", "view"),
+                self.read_many(
+                    [
+                        ("live_set", SONG),
+                        ("live_set tracks", TRACK),
+                        ("live_set return_tracks", TRACK),
+                        ("live_set master_track", TRACK),
+                        ("live_set view", VIEW),
+                    ]
+                ),
+                strict=True,
+            )
         )
+
+    def populate(self, jobs):
+        rows = self.read_many([(path, fields) for _, _, path, fields in jobs])
+        for (obj, key, _, _), value in zip(jobs, rows, strict=True):
+            obj[key] = value
 
     def inspect(self):
         state = self.state()
+        jobs = []
         for t in state["tracks"] + state["returns"] + [state["main"]]:
             p = "id " + str(t["$id"])
-            t["devices"] = self.get(p + " devices", "name class_name is_active")
-            t["sends"] = self.get(p + " mixer_device sends", "name value")
+            jobs.extend(
+                [
+                    (t, "devices", p + " devices", "name class_name is_active"),
+                    (t, "sends", p + " mixer_device sends", "name value"),
+                ]
+            )
             if t in state["tracks"]:
-                # Live rejects arrangement_clips on group tracks.
-                t["clips"] = (
-                    []
-                    if t.get("is_foldable") is True
-                    else self.get(p + " arrangement_clips", CLIP)
-                )
+                t["clips"] = []
+                if t.get("is_foldable") is not True:
+                    jobs.append((t, "clips", p + " arrangement_clips", CLIP))
+        self.populate(jobs)
         return state
 
     def fingerprint(self, target=None, *, expected_view=None, configuring=None):
-        """Detect visible Arrangement changes within a pass. Never authorize reuse across turns."""
+        """Hash visible state. Opaque plug-in state still needs an exclusive pass."""
         state = self.inspect()
         if expected_view is not None:
             state["view"] = expected_view
-        # Live rounds stopped cursor positions to its time grid. verify_restore checks
-        # both with a tolerance. Neither determines the explicit Arrangement range.
         for field in ("current_song_time", "start_time"):
             state["song"].pop(field, None)
+        jobs = []
         for t in state["tracks"] + state["returns"] + [state["main"]]:
             p = "id " + str(t["$id"])
             for param in ("volume", "panning"):
-                t[param] = self.get(
-                    p + " mixer_device " + param, "value automation_state"
+                jobs.append(
+                    (t, param, p + " mixer_device " + param, "value automation_state")
                 )
             for device in t["devices"]:
-                if configuring is not None and device["$id"] == configuring:
-                    continue
-                device["parameters"] = self.get(
-                    "id " + str(device["$id"]) + " parameters",
-                    "name value automation_state",
-                )
+                if configuring is None or device["$id"] != configuring:
+                    jobs.append(
+                        (
+                            device,
+                            "parameters",
+                            "id " + str(device["$id"]) + " parameters",
+                            "name value automation_state",
+                        )
+                    )
             for c in t.get("clips", []):
+                path = "id " + str(c["$id"])
                 if target == (c["$id"], None):
                     c.pop("muted", None)
                 if c["is_midi_clip"] is True:
-                    c["notes"] = self.client.send_command(
-                        "clip_get_notes", dict(clip_path="id " + str(c["$id"]))
-                    )["notes"]
-                    for n in c["notes"]:
+                    jobs.append((c, "notes", path, None))
+                else:
+                    jobs.append(
+                        (
+                            c,
+                            "source",
+                            path,
+                            "file_path gain pitch_coarse pitch_fine warping",
+                        )
+                    )
+        self.populate(jobs)
+        self.random_notes = any(
+            n.get("probability", 1) != 1 or n.get("velocity_deviation", 0) != 0
+            for t in state["tracks"]
+            for c in t["clips"]
+            for n in c.get("notes", [])
+        )
+        if target:
+            for t in state["tracks"]:
+                for c in t["clips"]:
+                    for n in c.get("notes", []):
                         if target == (c["$id"], n.get("note_id")):
                             n.pop("mute", None)
-                else:
-                    c["source"] = self.get(
-                        "id " + str(c["$id"]),
-                        "file_path gain pitch_coarse pitch_fine warping",
-                    )
         return digest(stable(state))
 
     def notes(self, track, clip, whole=False):

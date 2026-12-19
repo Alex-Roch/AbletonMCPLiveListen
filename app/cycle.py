@@ -1,6 +1,7 @@
 """Compare one note mute in context. Roll back automatically on a failed audition."""
 
 import time
+import efficient
 import uuid
 from pathlib import Path
 import anyio
@@ -14,7 +15,7 @@ async def audition(b, track, clip, note_id, bar, bars, intent, pre=1, tail=0):
     before = b.notes(track, clip, whole)
     target = (before["clip"]["$id"], note_id)
     stamp = b.fingerprint(target)
-    baseline = await b.capture(bar, bars, pre, tail)
+    baseline = await efficient.baseline(b, bar, bars, pre, tail)
     require(
         b.notes(track, clip, whole) == before and b.fingerprint(target) == stamp,
         "Baseline invalidated by a Set change",
@@ -44,6 +45,7 @@ async def audition(b, track, clip, note_id, bar, bars, intent, pre=1, tail=0):
             comparison=comparison,
             ready=time.time(),
         )
+        efficient.offer(b, result)
         save(b.folder / (ticket + "-pair.json"), result)
         return result
     except BaseException:
@@ -88,9 +90,10 @@ def decide(b, ticket, decision, heard, confidence):
             )
         rollback = None if decision == "keep" else b.revert(token)
     emissions = [
-        json.loads(p.read_text())["sent"]
+        sent
         for k in ("a", "b")
         for p in Path(pair[k]["directory"]).glob("delivery-*.json")
+        if (sent := json.loads(p.read_text())["sent"]) >= pair["ready"]
     ]
     result = dict(
         decision=decision,
@@ -103,4 +106,5 @@ def decide(b, ticket, decision, heard, confidence):
         else None,
     )
     save(dest, dict(pair=pair, **result))
+    efficient.decided(b, token, decision)
     return result

@@ -38,6 +38,7 @@ import edits
 import note_edits
 import plugins
 import presets
+import efficient
 import versions
 import expression
 from pydantic import BaseModel, ConfigDict, Field
@@ -102,7 +103,10 @@ def bind(b, session):
     candidates = [p for p in paths if p.is_file() and p.resolve() == p]
     require(len(candidates) == 1, "Save As to the reserved destination first")
     b.folder = parent / "evidence"
-    b.expected = versions.recognize(b.folder, candidates[0], path_for(b.song()))
+    active = path_for(b.song())
+    if active != b.expected:
+        b.mix_cache = b.candidate = None
+    b.expected = versions.recognize(b.folder, candidates[0], active)
     check_copy(b.song(), b.expected)
     if record.get("source"):
         original = Path(record["source"])
@@ -130,18 +134,11 @@ app = MCPServer(
     instructions=(
         "For an existing Set, start with remix_status and inspect_set. Never record or edit the original. "
         "Reuse a verified session. If protected and the user explicitly identifies an open Explorer duplicate and its original, call register_copy. Otherwise call new_destination and use Live File > Save Live Set As to its exact save_as path. "
-        "For sounds use preset_search and try_preset. For Serum 2 verify the title in the editor then complete_preset. "
         "Check remix_status again. Do not use study on an existing song. "
-        "Listen first in context using listen then hear in 4-second blocks. "
-        "Use clip_notes then try_edit_notes for existing phrases, try_instrument for a new voice, try_midi for an empty gap, try_effect or "
-        "device_parameters then try_parameter. Use try_automation for a new Utility envelope. "
-        "Use try_velocity_ramp for dynamic shaping. For pitch bends and MPE, save the copy, read expression_targets, stage_expression, open that version and compare_expression. "
-        "Prefer favorite_devices candidates. Use plugin_search and try_plugin for installed VSTs. "
-        "For a hidden knob on a new device use configure=True, interact with Configure via the UI then complete_plugin. "
-        "On existing instances compare device_parameters before and after Configure, restoring the original knob position before a trial. "
-        "Inspect unfamiliar plug-ins with device_parameters. "
-        "For existing devices, save the copy first. Call automation_targets and stage_device_automation, "
-        "open the returned Set, then compare_device_automation. Keep there or reopen the baseline to revert. "
+        "Use project_recap to resume. Request detail=true only when needed. Listen in context with listen and hear(take,blocks). Start with 8 bars, 1–2 for tweaks, 4 for phrases or transitions. "
+        "Set reuse=true only during uninterrupted exclusive work without external edits, changing samples or unstable patches. Otherwise refresh. Reuse an already heard take in context. "
+        "Prefer direct tools and favorites. Group dependent edits. Use GUI only for gaps. Restore original knob values after Configure. "
+        "For pitch/MPE and existing envelopes save the copy, read targets, stage, open version and compare. Keep there or reopen baseline to revert. "
         "Hear both takes and call decision before the next idea. "
         "Revert ambiguous edits. "
         "Report measurements only unless actual audio reached you. Save only the verified remix copy."
@@ -220,6 +217,8 @@ async def remix_status() -> dict:
     async with lock:
         b = live()
         s = b.song()
+        # Re-checking identity is a workflow boundary, including after human intervention.
+        b.mix_cache = b.candidate = None
         result = dict(
             song=s,
             protected=True,
@@ -245,11 +244,17 @@ async def remix_status() -> dict:
 
 
 @app.tool()
-async def inspect_set(devices: bool = False) -> dict:
-    """Read only. Get tempo, meter, transport, track IDs, routing, Arrangement, devices and returns."""
+async def inspect_set(
+    devices: bool = False, detail: bool = False, track: int | None = None
+) -> dict:
+    """Overview with clip counts and beat spans. Supply track for its clips and routing or detail for full state. devices adds browser."""
     async with lock:
         b = live()
         result = b.inspect()
+        if track is not None:
+            return edits.at(result["tracks"], track)
+        if not detail:
+            result = efficient.overview(result)
         if devices:
             result["browser"] = {}
             for category in ("instruments", "audio_effects", "midi_effects"):
@@ -262,6 +267,14 @@ async def inspect_set(devices: bool = False) -> dict:
                     for child in group.get("children", [])
                 ]
         return result
+
+
+@app.tool()
+async def project_recap(session: str, limit: int = 5, brief: str | None = None) -> dict:
+    """Recent decisions and capture costs across this copy's versions. Optionally store a short local direction and next steps. History may differ from current Live state."""
+    async with lock:
+        b = bind(live(), session)
+        return efficient.recap(b.folder, limit, brief)
 
 
 @app.tool()
@@ -302,22 +315,36 @@ async def study(session: str) -> dict:
 
 
 @app.tool()
-async def clip_notes(track: int, clip: int = 0) -> dict:
-    """Read only. Return original notes and IDs, indexed from zero in the Arrangement."""
+async def clip_notes(
+    track: int, clip: int = 0, offset: int = 0, limit: int = 64, detail: bool = False
+) -> dict:
+    """Paged notes with IDs. detail=true returns the entire clip and all note fields."""
     async with lock:
-        return live().notes(track, clip)
+        info = live().notes(track, clip)
+        if detail:
+            return info
+        return dict(
+            name=info["clip"]["name"],
+            **efficient.table(
+                info["notes"],
+                "note_id pitch start_time duration velocity mute probability velocity_deviation release_velocity".split(),
+                offset,
+                limit,
+            ),
+        )
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def listen(
     session: str, bar: int, bars: int, pre: float = 1, tail: float = 0
 ) -> dict:
     """Internal real-time recording in a stopped saved copy. Bar numbers start at 1, pre in bars, tail in beats."""
     async with lock:
-        return await bind(live(), session).capture(bar, bars, pre, tail)
+        b = bind(live(), session)
+        return await efficient.baseline(b, bar, bars, pre, tail)
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_mute(
     session: str, track: int, clip: int, note_id: int, bar: int, bars: int, intent: str
 ) -> dict:
@@ -328,7 +355,7 @@ async def try_mute(
         return await audition(b, track, clip, note_id, bar, bars, intent)
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_clip_mute(
     session: str, track: int, clip: int, bar: int, bars: int, intent: str
 ) -> dict:
@@ -353,7 +380,7 @@ class Point(BaseModel):
     value: float = Field(ge=-1, le=1)
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_automation(
     session: str,
     track: int,
@@ -388,7 +415,7 @@ class NotePatch(BaseModel):
     probability: float | None = Field(default=None, ge=0, le=1)
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_velocity_ramp(
     session: str,
     track: int,
@@ -414,7 +441,7 @@ async def try_velocity_ramp(
         )
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_edit_notes(
     session: str,
     track: int,
@@ -446,7 +473,7 @@ async def new_edit(session, bar, bars, intent, **spec):
         return await edits.audition_edit(b, spec, bar, bars, intent)
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_instrument(
     session: str,
     instrument: str,
@@ -469,7 +496,7 @@ async def try_instrument(
     )
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_midi(
     session: str,
     track: int,
@@ -485,7 +512,7 @@ async def try_midi(
     )
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_effect(
     session: str, track: int, effect: str, bar: int, bars: int, intent: str
 ) -> dict:
@@ -507,7 +534,7 @@ async def preset_search(
         )
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_preset(
     session: str,
     source: str,
@@ -541,7 +568,7 @@ async def try_preset(
         return await edits.audition_edit(b, spec, bar, bars, intent)
 
 
-@app.tool()
+@efficient.audition_tool(app, cache=False)
 async def complete_preset(session: str, ticket: str, displayed_name: str) -> dict:
     """After visually confirming the new Serum instance's preset title, attest it here and capture B. Hear both takes before decision."""
     async with lock:
@@ -557,7 +584,7 @@ async def plugin_search(query: str) -> dict:
         return dict(plugins=[info for info, _ in await plugins.search(live(), query)])
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_plugin(
     session: str,
     name: str,
@@ -597,7 +624,7 @@ async def try_plugin(
         )
 
 
-@app.tool()
+@efficient.audition_tool(app, cache=False)
 async def complete_plugin(session: str, ticket: str, expected: str) -> dict:
     """After exiting Configure, verify a newly exposed control by its exact device_parameters name and capture B. Hear both mixes before decision."""
     async with lock:
@@ -612,8 +639,15 @@ async def favorite_devices(color: int = 1) -> dict:
 
 
 @app.tool()
-async def device_parameters(track: int, device: int) -> dict:
-    """Inspect any loaded top-level device, including unfamiliar VSTs. Use raw values for try_parameter, saved units from automation_targets for envelopes."""
+async def device_parameters(
+    track: int,
+    device: int,
+    query: str = "",
+    offset: int = 0,
+    limit: int = 32,
+    detail: bool = False,
+) -> dict:
+    """Filter by name with query, page via offset. detail=true returns all parameters. Use raw values for try_parameter, saved units from automation_targets for envelopes."""
     async with lock:
         info = edits.parameters(live(), track, device)
         for p in info["parameters"]:
@@ -624,7 +658,21 @@ async def device_parameters(track: int, device: int) -> dict:
             info["hint"] = (
                 "Missing control? Use Live Configure on the copy, move the plug-in control, exit Configure and save. Or expose it on a Rack Macro."
             )
-        return info
+        if detail:
+            return info
+        rows = [
+            p for p in info["parameters"] if query.casefold() in p["name"].casefold()
+        ]
+        return dict(
+            device=info["device"]["name"],
+            hint=info.get("hint"),
+            **efficient.table(
+                rows,
+                "index name value min max $display automation_state can_try is_quantized".split(),
+                offset,
+                limit,
+            ),
+        )
 
 
 @app.tool()
@@ -658,7 +706,7 @@ async def parameter_scale(
         return dict(parameter=p, scale=scale)
 
 
-@app.tool()
+@efficient.audition_tool(app)
 async def try_parameter(
     session: str,
     track: int,
@@ -738,7 +786,7 @@ async def stage_expression(
         )
 
 
-@app.tool()
+@efficient.audition_tool(app, cache=False)
 async def compare_expression(session: str, ticket: str) -> dict:
     """Verify saved MIDI, capture B and compare with A. Listen to both before decision."""
     async with lock:
@@ -780,7 +828,7 @@ async def stage_device_automation(
         return await versions.stage(b, spec, bar, bars, intent, set_sha)
 
 
-@app.tool()
+@efficient.audition_tool(app, cache=False)
 async def compare_device_automation(session: str, ticket: str) -> dict:
     """Capture B in the staged Set. Hear both versions, keep on B or reopen A before reverting."""
     async with lock:
@@ -875,9 +923,9 @@ def preview(path, offset):
 
 @app.tool(structured_output=False)
 async def hear(
-    session: str, take: str, offset: float = 0, file: str = "range.wav"
+    session: str, take: str, offset: float = 0, file: str = "range.wav", blocks: int = 1
 ) -> list[AudioContent]:
-    """Native audio, up to four seconds. Use the take UUID above the audio directory. Confirm actual delivery."""
+    """Native audio. Request 1–4 consecutive four-second blocks from offset seconds, ending at EOF. Confirm actual delivery."""
     async with lock:
         require(
             file in ("range.wav", "matched-A.wav", "matched-B.wav", "with-tail.wav"),
@@ -891,12 +939,24 @@ async def hear(
             path.resolve() == path and (folder / "quality.json").is_file(),
             "Invalid take",
         )
-        block = preview(path, offset)
+        require(1 <= blocks <= 4, "Request 1–4 blocks")
+        duration = sf.info(path).duration
+        require(0 <= offset < duration, "Invalid offset")
+        audio = [
+            preview(path, offset + 4 * i)
+            for i in range(blocks)
+            if offset + 4 * i < duration
+        ]
         save(
             folder / f"delivery-{time.time_ns()}.json",
-            dict(file=file, offset=offset, sent=time.time()),
+            dict(
+                file=file,
+                offset=offset,
+                seconds=min(duration - offset, blocks * 4),
+                sent=time.time(),
+            ),
         )
-        return [block]
+        return audio
 
 
 async def main(a):
