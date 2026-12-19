@@ -412,6 +412,23 @@ class Bridge:
             "Capture state mismatch. Inspect saved before/after files.",
         )
 
+    def budget_files(self):
+        yield from self.folder.rglob("*")
+        if getattr(self, "external_copy", False):
+            # Shared project media belongs to the artist. Count our recordings.
+            yield from (self.expected.parent / "Samples" / "Recorded").glob(
+                "MCP Rec master*"
+            )
+            for record in self.folder.glob("*/recorded.json"):
+                path = Path(json.loads(record.read_text(encoding="utf8"))["file_path"])
+                if (
+                    path.parent != self.expected.parent / "Samples" / "Recorded"
+                    or not path.name.startswith("MCP Rec master")
+                ):
+                    yield path
+        else:
+            yield from self.expected.parent.rglob("*")
+
     async def capture(self, bar, bars, pre=1, tail=0, *, restore_view=None):
         before = self.state()
         if restore_view is not None:
@@ -431,8 +448,7 @@ class Bridge:
         require(
             sum(
                 p.stat().st_size
-                for root in {self.folder, self.expected.parent}
-                for p in root.rglob("*")
+                for p in self.budget_files()
                 if p.is_file()
                 and p.suffix.lower() in (".wav", ".aif", ".aiff", ".flac")
             )

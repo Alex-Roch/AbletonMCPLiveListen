@@ -2,7 +2,17 @@
 
 A Windows Python companion for Codex and Ableton Live 12.4. Listen to the stereo Arrangement, audition one musical change on a saved copy, then keep it or restore the earlier version. MIDI clips and devices stay editable in Live. The repository contains code and [listening notes](LISTENING.md). Music, recordings, local settings and decision files stay on the workstation.
 
-## First session
+## Fast start with an existing copy
+
+Open a previously verified remix and use `remix_status`. Reuse its session if verified. No new Save As is needed.
+
+For a new song, save the source, duplicate the .als in the same folder with Explorer, rename the duplicate and open it in Live. Before editing or saving the duplicate, identify both files explicitly in chat.
+
+> Original is Song.als. I opened Song Remix.als in the same folder. Register that duplicate with register_copy and verify remix_status. Listen to bars 1–8. Try a gentle answering phrase with a Live Sounds preset, compare both recordings and save only the verified remix if it helps.
+
+Use absolute paths in the tool call. Registration checks the open Set, distinct files, matching bytes and source checksum. It cannot infer which of two identical files is the original. Later sessions recognize the registered path and its staged versions. Keep the original available and unchanged. If it changes, stop and review. Use normal Save As for unsaved material, nonidentical versions or a separate project. Sibling Sets share media, backups and the project recording folder. Never destructively edit shared samples. Registration saves setup steps. Real-time capture, listening and staged reloads still apply.
+
+## First session with Save As
 
 > Use ableton_live to remix the open Set. Check remix_status and inspect_set first. Reserve a copy, use Live Save As and verify its identity. Listen to eight bars in context. Find space for a short answering phrase on a stock instrument. Compare the actual A/B recordings in the mix and decide whether to keep it. Check the whole section again, save only the verified copy and tell me what you heard.
 
@@ -11,6 +21,13 @@ A Windows Python companion for Codex and Ableton Live 12.4. Listen to the stereo
 3. Use one `try_*` operation. Each produces fresh A/B recordings, exact ranges, signal checks and a ticket. Use `hear` for both, including any relevant approach and landing. Use raw `range.wav` to judge dynamics. For tone, both `matched-A.wav` and `matched-B.wav` live in take B. These use equal RMS and preserve the raw levels separately.
 4. Submit `decision(session,ticket,choice,heard,confidence)`. Choose `keep`, `refine` or `revert`. The last two restore the earlier version. Replay ambiguous comparisons or retain A. A pending pair blocks further auditions. `rollback` can recover a verified edit while the same Set and object IDs are still live. Stay in the same open Set except when following the saved-version workflow below.
 5. After several changes hear 8–16 bars again. Review longer arrangements in sections. Save only the verified copy. Keep original media available or use Collect All and Save on the copy for a portable project.
+
+## Auditioning instrument presets
+
+1. Run `preset_search(query="Slide Pluck",source="live")` for Live Sounds or `preset_search(query="Droplet Vibes",source="serum")`. Narrow broad searches. Live searches the first 100 browser matches for .adg and .adv sounds. Serum searches .SerumPreset paths under Documents/Xfer/Serum 2 Presets/Presets. An optional exact tag filter reads local headers. Tags alone cannot confirm MPE response.
+2. Pass the returned source, name and key to `try_preset` with session, notes, bar, bars, intent and optional clip_name. Use the same notes across timbre trials. Live rechecks the browser result before insertion. The new track, instrument or Rack and Arrangement clip are editable. No preset swap on an existing device is supported.
+3. For Serum 2 VST3 only, keep the ticket open. In the new instance click the preset dropdown and follow the folders in the returned path. Confirm the exact title visually. Call `complete_preset(session,ticket,displayed_name)` or `rollback` if uncertain. The bridge checks the file hash and supplied title. It cannot inspect Serum's internal patch state. Avoid other changes until the decision.
+4. Hear A and B and submit the decision. Reverting removes the trial track. Only save after a keep.
 
 ## Edits
 

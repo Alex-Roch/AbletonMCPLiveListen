@@ -92,3 +92,14 @@ Live 12.4 Suite, 120 BPM. I heard the eight-bar source and six two-bar stereo co
 | slide • 1–2 | Test slide on the upper chord tone. No change in color. | Revert, high | 0 dB | 6.17 / 6.16 s | 46.53 s |
 
 Live opened all candidates. Pressure and slide had unity correlation on these patches, so audible modulation remains unverified. The saved bend survived reopening and all five rollbacks passed. A fresh Codex thread discovered 31 tools, read all four bend points and retrieved a byte-identical audio block.
+
+## Preset auditions in Live
+
+Heard bars 1–8 in stereo, then two separate four-bar A/B pairs with the same quiet beat-three answer on a new track. Both comparisons aligned at zero frames. Initial Windows recording locks cleared on the bridge's checked reopen. Both rollbacks removed the new track and verified the earlier state.
+
+| Bars and local A/B take prefixes | Result | Decision | RMS change | Capture A/B | Last audio to decision |
+| --- | --- | --- | --- | --- | --- |
+| 1–4 ab5e79cc / 8c1824f0 | MPE Slide Pluck FM. Nice woody first answer, but the later notes doubled the bass pulse and crowded the gap before the rim. | Revert, medium | +0.063 dB | 10.24 / 10.24 s | 27.47 s |
+| 1–4 a3240217 / c6ebefa6 | Serum 2 Factory / Pluck / PL - Droplet Vibes. Verified the title in the editor. The hollow attack sounded like a second rim shot over the high lead. | Revert, high | +0.027 dB | 10.36 / 10.19 s | 14.52 s |
+
+Timing includes local delivery and tool overhead. These were timbre comparisons with ordinary MIDI notes.

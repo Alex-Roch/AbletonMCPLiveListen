@@ -8,6 +8,7 @@ from pathlib import Path
 import anyio
 import note_edits
 import plugins
+import presets
 import json
 import automation
 from MCP_Server import extended_tools as upstream
@@ -89,7 +90,7 @@ def prepare(b, spec, span):
         spec.update(start=span.start, length=span.measure * span.bars)
     if kind == "instrument":
         require(
-            "plugin" in spec or spec["instrument"] in INSTRUMENTS,
+            "plugin" in spec or "preset" in spec or spec["instrument"] in INSTRUMENTS,
             "Unsupported stock instrument",
         )
         spec["track"] = len(rows)
@@ -197,7 +198,7 @@ def apply(b, tx):
             tx["owned"] = t["$id"]
             set_value(b, ref(t), spec["name"], "name")
             set_value(b, ref(t) + " mixer_device volume", 0.62)
-            if "plugin" in spec:
+            if "plugin" in spec or "preset" in spec:
                 return
             tx["instrument"] = upstream.insert_devices(ref(t), [[spec["instrument"]]])[
                 0
@@ -423,9 +424,13 @@ async def audition_edit(b, spec, bar, bars, intent):
     save(b.folder / (ticket + "-plan.json"), tx)
     try:
         apply(b, tx)
-        if "plugin" in spec:
+        if "plugin" in spec or "preset" in spec:
             with upstream.playhead_put_back(), upstream.arms_put_back():
-                track = await plugins.load(b, tx)
+                track = (
+                    await plugins.load(b, tx)
+                    if "plugin" in spec
+                    else await presets.load_live(b, tx)
+                )
                 if spec["kind"] == "instrument":
                     write_phrase(b, tx, track)
             if spec["configure"]:
@@ -446,6 +451,14 @@ async def audition_edit(b, spec, bar, bars, intent):
                     ),
                 )
                 save(b.folder / (ticket + "-configure.json"), tx)
+                if "preset" in spec:
+                    return dict(
+                        ticket=ticket,
+                        track=spec["track"],
+                        device=pos,
+                        file=str(presets.serum_path(spec["preset"]["key"])),
+                        next_step="Use the preset dropdown on the new Serum 2 instance. Follow the folders under Presets to this exact patch. Verify the displayed title and call complete_preset or rollback. Do not save yet.",
+                    )
                 return dict(
                     ticket=ticket,
                     track=spec["track"],
@@ -465,7 +478,7 @@ async def audition_edit(b, spec, bar, bars, intent):
         raise
 
 
-async def complete(b, ticket, expected, abort=False):
+async def complete(b, ticket, expected, abort=False, preset=False):
     ticket = uuid.UUID(ticket).hex
     path = b.folder / (ticket + "-configure.json")
     require(
@@ -486,8 +499,6 @@ async def complete(b, ticket, expected, abort=False):
         ),
         "Set or chain changed during Configure",
     )
-    now = parameters(b, tx["spec"]["track"], tx["device"])
-    added = plugins.additions(tx["original"], now)
     if abort:
         state = b.state()
         state["view"] = tx["view"]
@@ -495,6 +506,15 @@ async def complete(b, ticket, expected, abort=False):
         result = dict(decision="revert", rollback=restore(b, tx))
         save(b.folder / (ticket + "-decision.json"), result)
         return result
+    require(preset == ("preset" in tx["spec"]), "Use the correct completion tool")
+    if preset:
+        presets.verify_selection(tx["spec"]["preset"], expected)
+        tx["spec"]["observed_title"] = expected
+        return await finish_pair(
+            b, tx, ticket, tx["a"], tx["bar"], tx["bars"], tx["intent"]
+        )
+    now = parameters(b, tx["spec"]["track"], tx["device"])
+    added = plugins.additions(tx["original"], now)
     require(
         expected
         and len(added) == 1
@@ -517,7 +537,7 @@ async def finish_pair(b, tx, ticket, a, bar, bars, intent):
     tx["after"] = readback(b, tx)
     tx["state"] = b.fingerprint(expected_view=tx["view"])
     checkpoint = b.folder / (ticket + ".json")
-    if checkpoint.exists() and "exposed" in spec:
+    if checkpoint.exists() and ("exposed" in spec or "preset" in spec):
         require(
             json.loads(checkpoint.read_text(encoding="utf8")) == tx,
             "Retry changed. Roll back before another trial.",

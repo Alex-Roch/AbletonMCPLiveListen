@@ -37,6 +37,7 @@ import checks
 import edits
 import note_edits
 import plugins
+import presets
 import versions
 import expression
 from pydantic import BaseModel, ConfigDict, Field
@@ -65,19 +66,21 @@ def checksum(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def reserve(source=None):
+def reserve(source=None, duplicate=None):
     token = uuid.uuid4().hex
     parent = RUNS / token
     parent.mkdir(parents=True, exist_ok=False)
     record = dict(token=token)
     if source:
         record.update(source=str(source), source_sha256=checksum(source))
+    if duplicate:
+        record["duplicate"] = str(duplicate)
     stem = ("Remix-" if source else "Study-") + token[:8]
     record["stem"] = stem
     save(parent / "reservation.json", record)
     return dict(
         session=token,
-        save_as=str(parent / (stem + ".als")),
+        save_as=str(duplicate or parent / (stem + ".als")),
         source=record.get("source"),
     )
 
@@ -93,6 +96,9 @@ def bind(b, session):
     record = json.loads((parent / "reservation.json").read_text())
     stem = ("Remix-" if record.get("source") else "Study-") + token[:8]
     paths = [parent / (stem + " Project") / (stem + ".als"), parent / (stem + ".als")]
+    if record.get("duplicate"):
+        paths = [Path(record["duplicate"])]
+    b.external_copy = bool(record.get("duplicate"))
     candidates = [p for p in paths if p.is_file() and p.resolve() == p]
     require(len(candidates) == 1, "Save As to the reserved destination first")
     b.folder = parent / "evidence"
@@ -123,7 +129,8 @@ app = MCPServer(
     lifespan=life,
     instructions=(
         "For an existing Set, start with remix_status and inspect_set. Never record or edit the original. "
-        "Call new_destination and use Live File > Save Live Set As to its exact save_as path. "
+        "Reuse a verified session. If protected and the user explicitly identifies an open Explorer duplicate and its original, call register_copy. Otherwise call new_destination and use Live File > Save Live Set As to its exact save_as path. "
+        "For sounds use preset_search and try_preset. For Serum 2 verify the title in the editor then complete_preset. "
         "Check remix_status again. Do not use study on an existing song. "
         "Listen first in context using listen then hear in 4-second blocks. "
         "Use clip_notes then try_edit_notes for existing phrases, try_instrument for a new voice, try_midi for an empty gap, try_effect or "
@@ -142,6 +149,71 @@ app = MCPServer(
 )
 
 
+def reservations():
+    for p in RUNS.glob("*/reservation.json"):
+        record = json.loads(p.read_text(encoding="utf8"))
+        require(record["token"] == p.parent.name, "Invalid reservation")
+        yield record
+
+
+def session_for(current):
+    if current.is_relative_to(RUNS):
+        return current.relative_to(RUNS).parts[0]
+    for record in reservations():
+        if "duplicate" not in record:
+            continue
+        base = Path(record["duplicate"])
+        token = record["token"]
+        if current == base or (
+            current.parent == base.parent
+            and current.stem.startswith("Automation-")
+            and (
+                RUNS / token / "evidence" / (current.stem[11:] + "-stage.json")
+            ).is_file()
+        ):
+            return token
+    return ""
+
+
+@app.tool()
+async def register_copy(original: str, copy: str) -> dict:
+    """Register an unopened-for-editing Explorer duplicate already open in Live. Require user-designated absolute paths, same folder and identical bytes. Never infer which is original."""
+    async with lock:
+        b = live()
+        src, dest = Path(original), Path(copy)
+        for path in (src, dest):
+            require(
+                path.is_absolute()
+                and path.resolve() == path
+                and path.is_file()
+                and path.suffix.lower() == ".als"
+                and not path.is_relative_to(RUNS),
+                "Use ordinary absolute .als paths outside managed sessions",
+            )
+        check_copy(b.song(), dest)
+        require(
+            src.parent == dest.parent and not src.samefile(dest),
+            "Use a separate sibling copy",
+        )
+        require(
+            not session_for(src)
+            and not session_for(dest)
+            and all(
+                Path(r["source"]) != dest for r in reservations() if r.get("source")
+            ),
+            "Already registered or protected",
+        )
+        require(
+            checksum(src) == checksum(dest),
+            "Duplicate must be byte-identical. Copy again before editing.",
+        )
+        result = reserve(src, dest)
+        bind(b, result["session"])
+        return dict(
+            session=result["session"], verified_copy=str(dest), original=str(src)
+        )
+
+
 @app.tool()
 async def remix_status() -> dict:
     """Read-only first step for Ableton remixes. Check source protection, copy identity and pending auditions."""
@@ -155,8 +227,8 @@ async def remix_status() -> dict:
         )
         if s.get("file_path"):
             current = path_for(s)
-            if current.is_relative_to(RUNS):
-                token = current.relative_to(RUNS).parts[0]
+            token = session_for(current)
+            if token:
                 if len(token) == 32 and (RUNS / token / "reservation.json").is_file():
                     try:
                         bind(b, token)
@@ -421,6 +493,61 @@ async def try_effect(
     return await new_edit(
         session, bar, bars, intent, kind="effect", track=track, effect=effect
     )
+
+
+@app.tool()
+async def preset_search(
+    query: str, source: str = "live", limit: int = 12, tag: str | None = None
+) -> dict:
+    """Search Live Sounds (.adg/.adv) or source=serum for Serum 2 paths with optional exact tag. Use query="" for tag only. Pass exact name, key and source to try_preset."""
+    async with lock:
+        return dict(
+            source=source,
+            presets=await presets.search(live(), source, query, limit, tag),
+        )
+
+
+@app.tool()
+async def try_preset(
+    session: str,
+    source: str,
+    name: str,
+    key: str,
+    notes: list[Note],
+    bar: int,
+    bars: int,
+    intent: str,
+    clip_name: str = "Answer",
+) -> dict:
+    """Audition a preset from preset_search with a phrase on a fresh MIDI track. Serum pauses for editor selection before B."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b) and notes, "Finish previous audition and supply notes")
+        spec = dict(
+            kind="instrument",
+            name=clip_name,
+            notes=[n.model_dump() for n in notes],
+            configure=False,
+        )
+        if source == "live":
+            entry, _ = await presets.exact(b, name, key)
+            spec.update(instrument=name, preset=entry)
+        else:
+            require(source == "serum", "Choose live or serum")
+            entry = presets.serum_info(key)
+            require(entry["name"] == name, "Check Serum preset name")
+            info, _ = await plugins.exact(b, "Serum 2", presets.SERUM)
+            spec.update(instrument="Serum 2", plugin=info, preset=entry, configure=True)
+        return await edits.audition_edit(b, spec, bar, bars, intent)
+
+
+@app.tool()
+async def complete_preset(session: str, ticket: str, displayed_name: str) -> dict:
+    """After visually confirming the new Serum instance's preset title, attest it here and capture B. Hear both takes before decision."""
+    async with lock:
+        return await edits.complete(
+            bind(live(), session), ticket, displayed_name, preset=True
+        )
 
 
 @app.tool()
