@@ -521,6 +521,10 @@ class Bridge:
         self.owns_transport = False
         self.taking = True
         start = time.monotonic()
+        # The companion serializes capture on its one upstream connection.
+        # Check duration and stability after recorder removal on Windows.
+        previous_settle = extended_tools.SETTLE_S
+        extended_tools.SETTLE_S = min(previous_settle, 0.05)
         try:
             try:
                 data = await self.tool(
@@ -538,17 +542,9 @@ class Bridge:
                     or not self.recorded
                 ):
                     raise
-                rec = self.recorded
-                ready(Path(rec["file_path"]), 10)
-                extended_tools.check_recording(
-                    "master",
-                    rec["file_path"],
-                    rec["end_time"] - rec["start_time"],
-                    span.length,
-                )
-                data = {"file": rec["file_path"], "reopened": True}
-            elapsed = time.monotonic() - start
+                data = {"file": self.recorded["file_path"], "reopened": True}
         finally:
+            extended_tools.SETTLE_S = previous_settle
             self.taking = False
             with anyio.CancelScope(shield=True):
                 save(run / "after.json", self.state())
@@ -558,16 +554,11 @@ class Bridge:
             "File/clip mismatch",
         )
         save(run / "recorded.json", self.recorded)
-        require(
-            abs(
-                (self.recorded["end_time"] - self.recorded["start_time"])
-                * 60
-                / s["tempo"]
-                - ready(Path(data["file"])).duration
-            )
-            < 0.12,
-            "Clip and recording duration disagree, check tempo automation",
-        )
+        beats = self.recorded["end_time"] - self.recorded["start_time"]
+        verified = ready(Path(data["file"]), 10, span.seconds(beats))
+        if data.get("reopened"):
+            extended_tools.check_recording("master", data["file"], beats, span.length)
+        elapsed = time.monotonic() - start
         info = excerpt(
             data["file"],
             span,
@@ -575,5 +566,6 @@ class Bridge:
             self.recorded["start_time"],
             elapsed,
             "Live",
+            verified=verified,
         )
         return dict(directory=str(run / "audio"), report=info)

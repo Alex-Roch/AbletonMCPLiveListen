@@ -53,7 +53,7 @@ def test_upstream_render_with_simulated_recorder(tmp_path, monkeypatch):
     from MCP_Server import extended_tools, fake_live
     from bridge import stable
 
-    monkeypatch.setattr(extended_tools, "SETTLE_S", 0.02)
+    monkeypatch.setattr(extended_tools, "SETTLE_S", 0.23)
     with simulated(tmp_path / "sim") as (b, sim):
         song = sim.song
         song.tracks[1].arm = True
@@ -80,6 +80,7 @@ def test_upstream_render_with_simulated_recorder(tmp_path, monkeypatch):
         monkeypatch.setattr(song, "stop_playing", finish)
         state = b.state()
         result = asyncio.run(b.capture(2, 1, 0))
+        assert extended_tools.SETTLE_S == 0.23
         assert result["report"]["requested_frames"] == [0, 48000]
         assert stable(b.state()) == stable(state)
         b.taking = True

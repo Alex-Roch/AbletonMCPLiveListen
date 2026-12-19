@@ -61,6 +61,8 @@ try {
     if ($LASTEXITCODE) {throw 'Frozen dependency sync failed'}
     uv pip install --python $python --cache-dir $cacheDir pytest==9.0.2 iniconfig==2.3.1 pluggy==1.7.0 pygments==2.21.0
     if ($LASTEXITCODE) {throw 'Test dependencies failed'}
+    uv pip install --only-binary :all: --python $python --cache-dir $cacheDir serum2-preset-loader==0.7.0 cbor2==6.3.0 zstandard==0.26.0
+    if ($LASTEXITCODE) {throw 'Serum rack dependencies failed'}
 } finally {Pop-Location}
 $env:PYTHONPATH=$repo
 & $python -c "import MCP_Server, soundfile, scipy, mcp, numpy, mido"

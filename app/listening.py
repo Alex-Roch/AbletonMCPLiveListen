@@ -87,7 +87,7 @@ def stats(x):
     )
 
 
-def ready(path, timeout=3):
+def ready(path, timeout=3, expected_seconds=None):
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
@@ -96,18 +96,22 @@ def ready(path, timeout=3):
             state = (s.st_size, s.st_mtime_ns)
             if state == last:
                 info = sf.info(path)
-                if info.frames:
+                if info.frames and (
+                    expected_seconds is None
+                    or abs(info.duration - expected_seconds) < 0.12
+                ):
                     return info
             last = state
         except (OSError, RuntimeError):
             pass
-        time.sleep(0.12)
+        time.sleep(0.04 if expected_seconds is not None else 0.12)
     raise RuntimeError("Recording never settled")
 
 
-def excerpt(raw, span, out, clip_start, elapsed, mode):
+def excerpt(raw, span, out, clip_start, elapsed, mode, *, verified=None):
     raw = Path(raw).resolve(strict=True)
-    info = ready(raw)
+    info = verified if verified is not None else ready(raw)
+    before = raw.stat()
     sr = info.samplerate
     require(info.channels == 2 and 8000 <= sr <= 192000, "Expected stereo, 8–192 kHz")
     require(abs(clip_start - span.first) < 0.001, "Unexpected recording start")
@@ -124,6 +128,12 @@ def excerpt(raw, span, out, clip_start, elapsed, mode):
     x = audio[a:b]
     with raw.open("rb") as f:
         checksum = hashlib.file_digest(f, "sha256").hexdigest()
+    after = raw.stat()
+    require(
+        (before.st_size, before.st_mtime_ns, before.st_ino)
+        == (after.st_size, after.st_mtime_ns, after.st_ino),
+        "Recording changed during validation",
+    )
     report = dict(
         mode=mode,
         raw=str(raw),

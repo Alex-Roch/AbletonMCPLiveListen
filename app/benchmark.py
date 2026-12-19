@@ -41,6 +41,19 @@ async def run(session, warm=False):
             )
             row.update(
                 ticket=result["ticket"],
+                music_s=round(
+                    sum(
+                        (
+                            p["report"]["capture_beats"][1]
+                            - p["report"]["capture_beats"][0]
+                        )
+                        * 60
+                        / p["report"]["request"]["bpm"]
+                        for p in (pair["a"], pair["b"])
+                        if not p.get("reused")
+                    ),
+                    3,
+                ),
                 capture_s=[
                     p["report"]["capture_seconds"]
                     for p in (pair["a"], pair["b"])
@@ -100,6 +113,10 @@ async def run(session, warm=False):
                     for k in ("seconds", "calls", "text_bytes")
                 },
                 captures=sum(len(row.get("capture_s", [])) for row in metrics),
+                playback_s=round(sum(row.get("music_s", 0) for row in metrics), 3),
+                overhead_s=round(
+                    sum(row["seconds"] - row.get("music_s", 0) for row in metrics), 3
+                ),
                 undo=b.get(
                     "live_set", "can_undo can_redo re_enable_automation_enabled"
                 ),

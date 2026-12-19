@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import anyio
+import serum_rack
 from listening import require
 from bridge import check_copy
 
@@ -128,7 +129,15 @@ async def exact(b, name, key):
 async def load_live(b, tx):
     spec = tx["spec"]
     entry = spec["preset"]
-    found, item = await exact(b, entry["name"], entry["key"])
+    if "rack" in entry:
+        found = entry
+        require(
+            serum_info(entry["key"])["sha256"] == entry["sha256"],
+            "Serum preset changed",
+        )
+        item = await serum_rack.resolve(b, entry)
+    else:
+        found, item = await exact(b, entry["name"], entry["key"])
     tid = tx["owned"]
     path = f"id {tid} devices"
     check_copy(b.song(), b.expected)
@@ -146,7 +155,12 @@ async def load_live(b, tx):
     require(len(devices) == 1, "Expected one top-level instrument or Rack")
     tx["instrument"] = devices[0]["$id"]
     spec["instrument"] = devices[0]["name"]
-    require(result.get("loaded") == entry["name"], "Unexpected browser response")
+    require(
+        result.get("loaded") == entry.get("rack", entry["name"]),
+        "Unexpected browser response",
+    )
+    if "rack" in entry:
+        tx["synth"] = serum_rack.verify(b, devices[0], entry)
     return {"$id": tid}
 
 

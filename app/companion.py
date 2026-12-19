@@ -545,8 +545,9 @@ async def try_preset(
     bars: int,
     intent: str,
     clip_name: str = "Answer",
+    editor: bool = False,
 ) -> dict:
-    """Audition a preset from preset_search with a phrase on a fresh MIDI track. Serum pauses for editor selection before B."""
+    """Audition a Live or Serum 2 sound with MIDI on a new track. Serum generates a local project Rack. For unsupported patches use editor=true then complete_preset."""
     async with lock:
         b = bind(live(), session)
         require(not pending(b) and notes, "Finish previous audition and supply notes")
@@ -563,8 +564,13 @@ async def try_preset(
             require(source == "serum", "Choose live or serum")
             entry = presets.serum_info(key)
             require(entry["name"] == name, "Check Serum preset name")
-            info, _ = await plugins.exact(b, "Serum 2", presets.SERUM)
-            spec.update(instrument="Serum 2", plugin=info, preset=entry, configure=True)
+            if editor:
+                info, _ = await plugins.exact(b, "Serum 2", presets.SERUM)
+                spec.update(
+                    instrument="Serum 2", plugin=info, preset=entry, configure=True
+                )
+            else:
+                spec.update(instrument=name, preset=entry)
         return await edits.audition_edit(b, spec, bar, bars, intent)
 
 

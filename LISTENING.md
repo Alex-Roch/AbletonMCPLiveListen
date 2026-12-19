@@ -123,3 +123,25 @@ These measurements exclude model time, audio delivery and fixture checks. Compac
 The technical benchmark always restored the fixture. I separately heard the cached comparison from the first optimized run. The rim drops out on beat four of bar one, leaving the high answer exposed. It returns in bar two. Zero frames of lag, −0.069 dB. The cached A and fresh B reached the model as stereo audio.
 
 In a separate test I muted the same note, captured one bar and issued a single Live Undo. It restored the deleted MCP Rec master track and left the note muted. Redo restored the post-capture state. Targeted rollback recovered the original fingerprint. The automation override flag stayed off. This tested history order after resampling, not manual editing of a bend or envelope in Live's editor.
+
+## Faster capture and automatic Serum 2
+
+Reran the same eight calls with reuse enabled before and after changing the recording readiness checks. Three stereo takes, each four seconds of music at 120 BPM. Baseline was 1c620f8. The new code shortens upstream's fixed size-settling interval during the serialized capture and restores it in finally. It waits for stable size, modification time, readability and agreement with the recorded clip duration after cleanup. It checks for changes through decoding and hashing. The known Windows lock at the initial read still occurred. All checked reopens and restorations passed.
+
+| Seconds | Previous | New | Repeat |
+| --- | ---: | ---: | ---: |
+| First audition | 14.960 | 12.418 | 12.435 |
+| Cached audition | 8.297 | 6.995 | 6.819 |
+| All handlers | 24.200 | 20.335 | 20.217 |
+| All handlers less 12 s of music | 12.200 | 8.335 | 8.217 |
+
+The last row includes inspection, edit, validation, transport and rollback. It measures more than file I/O. Compare handler wall times because the capture timer now also includes post-cleanup checks.
+
+Both four-bar Serum auditions used the earlier MIDI answer and a single try_preset request with no GUI interaction. Native A/B audio arrived with zero-frame lag. Both trial tracks were removed and verified. Times include both takes and insertion, excluding audio delivery and decision.
+
+| Bars 1–4 | What I heard | Level change | A/B capture | Handler | Decision |
+| --- | --- | ---: | ---: | ---: | --- |
+| PL - Droplet Vibes | The same hollow attack as the manually selected patch crowded the high answer. | +0.027 dB | 9.14 / 9.45 s | 22.59 s | Revert, high |
+| PL - Glowing Pluck | The wider reed-like sound made the start feel like a duet but obscured the lead in bars three and four. | +0.131 dB | 9.38 / 9.39 s | 23.13 s | Revert, high |
+
+For the Droplet prototype, subtracting A from B separately for each route gave a correlation of 0.999999 with the prior editor-loaded contribution and a residual 57.6 dB below that reference. This compares one phrase and patch only.

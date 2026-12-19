@@ -266,13 +266,18 @@ def readback(b, tx):
             return dict(device=devices[-1], index=len(devices) - 1, lane=p)
         return dict(device=devices[-1], index=len(devices) - 1)
     if kind == "instrument":
-        devices = b.get(ref(t) + " devices", "name")
+        devices = b.get(ref(t) + " devices", "name class_name")
         require(
             len(devices) == 1
             and devices[0]["$id"] == tx["instrument"]
             and devices[0]["name"] == spec["instrument"],
             "Instrument readback failed",
         )
+        if "synth" in tx:
+            require(
+                presets.serum_rack.verify(b, devices[0], spec["preset"]) == tx["synth"],
+                "Serum instance changed",
+            )
     clips = b.get(ref(t) + " arrangement_clips", CLIP)
     other = [c for c in clips if c["$id"] != tx["clip"]]
     require(other == tx["before"].get("clips", []), "Existing clips changed")
@@ -417,6 +422,11 @@ async def audition_edit(b, spec, bar, bars, intent):
     )
     if spec["kind"] == "notes":
         tx["planned"] = note_edits.plan(tx["before"], spec["changes"], span)
+    if spec.get("preset", {}).get("source") == "serum" and "plugin" not in spec:
+        entry = spec["preset"]
+        spec["preset"] = await presets.serum_rack.prepare(
+            b, presets.serum_path(entry["key"]), entry
+        )
     a = await efficient.baseline(b, bar, bars, 1, 0, tx["initial"])
     require(
         b.fingerprint() == tx["initial"] and prepare(b, spec, span) == tx["before"],

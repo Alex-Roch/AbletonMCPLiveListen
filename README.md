@@ -51,8 +51,16 @@ Omit `--reuse` for fresh A on both trials. Totals cover the eight timed MCP hand
 
 1. Run `preset_search(query="Slide Pluck",source="live")` for Live Sounds or `preset_search(query="Droplet Vibes",source="serum")`. Narrow broad searches. Live searches the first 100 browser matches for .adg and .adv sounds. Serum searches .SerumPreset paths under Documents/Xfer/Serum 2 Presets/Presets. An optional exact tag filter reads local headers. Tags alone cannot confirm MPE response.
 2. Pass the returned source, name and key to `try_preset` with session, notes, bar, bars, intent and optional clip_name. Use the same notes across timbre trials. Live rechecks the browser result before insertion. The new track, instrument or Rack and Arrangement clip are editable. No preset swap on an existing device is supported.
-3. For Serum 2 VST3 only, keep the ticket open. In the new instance click the preset dropdown and follow the folders in the returned path. Confirm the exact title visually. Call `complete_preset(session,ticket,displayed_name)` or `rollback` if uncertain. The bridge checks the file hash and supplied title. It cannot inspect Serum's internal patch state. Avoid other changes until the decision.
+3. For Serum 2 VST3 the default path builds a local Instrument Rack and loads it through Current Project. No preset menu or completion call is needed. For an unsupported preset, use `editor=true` to create a top-level instance, follow the returned folder path in Serum, confirm the title visually and call `complete_preset(session,ticket,displayed_name)` or `rollback`. Finish a pending ticket before switching paths.
 4. Hear A and B and submit the decision. Reverting removes the trial track. Only save after a keep.
+
+### Serum 2 rack compatibility
+
+The Windows setup pins [serum2-preset-loader](https://github.com/wiillownet/serum2-preset-loader) 0.7.0, cbor2 6.3.0 and zstandard 0.26.0. The converter supplies VST3 processor and controller states. The bridge reads a hash-checked local Live 12 Suite Core Library rack, removes its original devices and references, and inserts the Serum 2 instrument state. No Core Library file or Xfer preset is overwritten. Re-run Setup.ps1 after upgrading from older versions.
+
+- Verified on Live 12.4 Suite and Serum 2.0.23 with two factory plucks. The rack format is version-sensitive. A different Core Library, preset above 16 MiB, missing dependencies or unsupported conversion can require the editor path. Check the actual sound, especially when samples, user wavetables or MPE are involved. The bridge verifies the selected file, rack hash, chain and active plug-in. It cannot read Serum's entire live internal state.
+- Live indexes the generated .adg in `Glass Steps Racks` beside the verified Set. Rack files are content-addressed, capped together at 128 MiB and retained after rollback for repeat loads and Live history. They contain local preset data. Keep them private. The original and an Explorer duplicate may share this project folder.
+- The synth and MIDI remain editable. Existing top-level controls see the Rack. Use `editor=true` if you need a top-level Serum instance for Configure. Save As, staged Set reloads, hidden controls and some vendor editors can still require GUI assistance.
 
 ## Edits
 
