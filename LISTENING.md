@@ -1,5 +1,27 @@
 # Glass Steps • listening log
 
+## Post-Main-device capture • MRecorder
+
+Windows, Live 12.4 Suite, verified ten-track Study copy, 120 BPM in 4/4. MRecorder 17.07 VST3 wrote 44.1 kHz stereo float WAVs. Live resampled to 24-bit PCM. ReaStream was absent from this machine. All times below include setup and cleanup, excluding Python startup, audio delivery and model response.
+
+**Signal and listening check.** Bars 1–2, neutral Main Utility versus Balance at −0.75. The soft chord attacks, rim pulse and high reply stayed recognizable. The second version pulled the phrase to the left and lost the centered balance. Reverted the test change and verified the original parameter. High confidence. Native A/B previews came through. Left/right RMS moved from −24.25/−24.23 to −21.40/−35.42 dBFS. This exercises Main processing at the recorder input. I did not test a specific limiter, an automated Main fader or the hardware output.
+
+Four simultaneous captures on bars 2, 4, 6 and 8 had zero-frame stereo cross-correlation lag. Subtracting the two routes without shifting or level adjustment left errors 124.69–124.98 dB below the reference RMS. Maximum absolute sample difference was 5.96 × 10⁻⁸. These were the same performances. Separate runs varied even when aligned.
+
+| Independent one-bar passages | MRecorder batch | Live resampling | Result |
+| --- | ---: | ---: | --- |
+| 2, 4, 6, 8 with one bar of pre-roll and warm-up | 22.171 s | 21.949 s | Four aligned |
+| 2, 4, 6, 8, 3, 5, 7, 2 with warm-up, no pre-roll, before click detection | 21.808 s | 27.448 s | Reject speed result. Bars 3 and 5 each lost 512 frames |
+| 2, 4, 3, 5, 7, 8 with detection and recovery, no pre-roll | 25.761 s | 21.091 s | Four direct, two resampled. All six aligned |
+
+The guarded run repeated bars 2 and 8 through ordinary resampling after removing the rack. Final correlations ranged from 0.99484 to 0.99931 with no full-scale samples. Some Windows resampling reads encountered a file lock before track removal. The existing bridge reopened those WAVs and checked duration and content after cleanup. The timing includes that recovery.
+
+An early rack inherited a volume mapping and muted its output. The generated effect rack now strips those mappings and verifies chain gain. Startup delays alone failed to prevent occasional buffer losses of 11.61 ms. A warm-up beyond the last event reduces dependence on the first file. One prototype sought beyond Live’s song length, requiring cursor restoration. The final version checks bounds. A click test flagged all five known shifted files and passed 31 aligned files in a retrospective check. It can miss a silent discontinuity or flag an intentional transient. A further six-passage test caught a real splice on bar 7 before automatic recovery was added.
+
+**Installed MCP check.** A first recovery attempt near the test reservation’s storage limit hit the budget guard. No media was deleted. A shorter fresh Codex run delivered native audio from two direct MRecorder takes in 9.682 s of batch time including 3.732 s of setup. Bar 4 (cde1ce27) had a rounded low note under the bright offbeat keys and a crisp backbeat. Bar 6 (b834a675) had a busier high reply and the extra beat let me hear the next chord land. Both sounded clean. Peaks were 0.308 and 0.382, with no full-scale samples. Source hash, inspect_set and transport matched afterward. Delivery and model latency were outside this timer.
+
+**Decision.** Keep standard resampling for edits and critical timing. Offer the local recorder as an experimental context tool. The measured speedup did not survive repeated reliability checks. No correction by shifting music, no extra audio service and no rack left on Main after verification.
+
 ## Existing device automation • Turn
 
 Windows, Live 12.4 Suite, 120 BPM, 4/4. I heard the eight-bar source, three stereo A/B pairs and the full result including the two-second tail. The bass and rim keep the pulse under short keys and a rounded answering line. The goal was to recover the downbeat cleanly without losing the reply at the end of bar six.

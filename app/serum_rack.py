@@ -32,10 +32,6 @@ def make_rack(src, source_hash):
     require(
         sha(data) == SHELL_HASH, "Unsupported Core Library layout. Use editor=True."
     )
-    r = E.fromstring(gzip.decompress(data))
-    g = r[0]
-    rack = g.find("./Device/InstrumentGroupDevice")
-    br = g.find("BranchPresets")[0]
     require(src.stat().st_size <= 16 * 1024**2, "Large preset. Use editor=True.")
     patch = src.read_bytes()
     require(sha(patch) == source_hash, "Preset changed")
@@ -44,11 +40,29 @@ def make_rack(src, source_hash):
         meta.get("fileType") == "SerumPreset" and meta.get("product") == "Serum2",
         "Expected a native Serum 2 preset",
     )
+    return vst_rack(
+        data,
+        src.stem,
+        UID,
+        L.build_processor_state(tree, keep_mpe=True),
+        L.build_controller_state(tree, src, header=meta),
+    )
+
+
+def vst_rack(data, title, uid_hex, processor, controller, *, effect=False):
+    r = E.fromstring(gzip.decompress(data))
+    g = r[0]
+    rack = g.find(
+        "./Device/AudioEffectGroupDevice"
+        if effect
+        else "./Device/InstrumentGroupDevice"
+    )
+    br = g.find("BranchPresets")[0]
     rack.find("Annotation").set("Value", "")
     g.find("PresetRef").clear()
     rack.find("LastPresetRef").clear()
     rack.find("SourceContext").clear()
-    rack.find("UserName").set("Value", src.stem)
+    rack.find("UserName").set("Value", title)
     rack.find("AreDevicesVisible").set("Value", "true")
     rack.find("MacroVariations").clear()
     for i in range(16):
@@ -56,16 +70,20 @@ def make_rack(src, source_hash):
         for k in ("MacroDisplayNames", "MacroAnnotations"):
             rack.find(f"{k}.{i}").set("Value", "")
         rack.find(f"MacroDefaults.{i}").set("Value", "0")
-    br.find("Name").set("Value", src.stem)
+    br.find("Name").set("Value", title)
     devices = br.find("DevicePresets")
     devices.clear()
+    if effect:
+        for parent in r.findall(".//KeyMidi/.."):
+            for mapping in parent.findall("KeyMidi"):
+                parent.remove(mapping)
     plugin = E.SubElement(devices, "Vst3Preset", Id="0")
 
     def field(node, name, value):
         return E.SubElement(node, name, Value=str(value))
 
     field(plugin, "OverwriteProtectionNumber", 3076)
-    field(plugin, "MpeEnabled", 1)
+    field(plugin, "MpeEnabled", 0 if effect else 1)
     mpe = E.SubElement(plugin, "MpeSettings")
     field(mpe, "ZoneType", 0)
     field(mpe, "FirstNoteChannel", 1)
@@ -77,7 +95,7 @@ def make_rack(src, source_hash):
     field(rng, "Min", 64)
     field(rng, "Max", 127)
     field(plugin, "IsFolded", "false")
-    field(plugin, "StoredAllParameters", "true")
+    field(plugin, "StoredAllParameters", "false" if effect else "true")
     for k in (
         "DeviceLomId",
         "DeviceViewLomId",
@@ -86,16 +104,14 @@ def make_rack(src, source_hash):
     ):
         field(plugin, k, 0)
     uid = E.SubElement(plugin, "Uid")
-    for i, v in enumerate(struct.unpack(">4i", bytes.fromhex(UID.replace("-", "")))):
+    for i, v in enumerate(
+        struct.unpack(">4i", bytes.fromhex(uid_hex.replace("-", "")))
+    ):
         field(uid, f"Fields.{i}", v)
-    field(plugin, "DeviceType", 1)
-    E.SubElement(plugin, "ProcessorState").text = (
-        L.build_processor_state(tree, keep_mpe=True).hex().upper()
-    )
-    E.SubElement(plugin, "ControllerState").text = (
-        L.build_controller_state(tree, src, header=meta).hex().upper()
-    )
-    field(plugin, "Name", src.stem)
+    field(plugin, "DeviceType", 2 if effect else 1)
+    E.SubElement(plugin, "ProcessorState").text = processor.hex().upper()
+    E.SubElement(plugin, "ControllerState").text = controller.hex().upper()
+    field(plugin, "Name", title)
     E.SubElement(plugin, "PresetRef")
     E.indent(r)
     raw = E.tostring(r, encoding="utf-8", xml_declaration=True)

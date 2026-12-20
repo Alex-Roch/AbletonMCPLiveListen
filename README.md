@@ -47,6 +47,21 @@ $session = Read-Host 'Verified study session ID'
 
 Omit `--reuse` for fresh A on both trials. Totals cover the eight timed MCP handlers, excluding process startup, fixture assertions, audio transfer and reasoning. Calls count Python-to-Live requests. UTF-8 bytes measure the MCP text field only. See [measured results](LISTENING.md). No remote telemetry.
 
+### Optional MRecorder batches
+
+Use `stream_sections` for several context checks on the same verified, stopped copy. For example, ask Codex to “Check remix_status and inspect_set, then use stream_sections for bars 2, 4, 6 and 8, one bar each with one bar of pre-roll. Hear each take and describe how the high answer changes. Leave the Set unsaved.” Use `listen` and the normal edit tools for single passages, A/B decisions and critical timing.
+
+The optional path needs the tested MRecorder 17.07 VST3 at its default Windows location and the matching Live Core Library rack. [tap.py](app/tap.py) verifies both files by hash. No separate process, editor, audio driver, network stream or extra Python package is needed. An incompatible installation fails closed. Leave the bridge on resampling if either dependency is missing.
+
+- Supply `session` and a `sections` list of objects such as `{"bar":4,"bars":1,"pre":1,"tail":0}`. Use 1–8 fixed-tempo passages, 1–16 bars each, 1.1–65 seconds including pre-roll (bars) and tail (beats), up to 120 seconds total. The 512 MiB evidence budget still applies. Use a short local ASCII evidence path.
+- A temporary rack sits **after the last Main device and before the Main fader**. Use a centered, unity, unautomated Main mixer. Limiting and filtering upstream feed this recorder. Separate hardware outputs and monitoring corrections outside the chain are excluded. The bridge disables looping and the metronome for playback, without arming tracks or engaging Live Record.
+- Stay hands off through cleanup. The bridge runs a 1.1-second warm-up four beats past Live’s last event, then starts each passage separately. Avoid external gear, free-running inputs and tempo or meter changes. The warm-up can contain sound from devices. Only the requested takes are returned. Live may mark the copy modified and retain undo history.
+- MRecorder streams stereo float WAVs to a private local evidence directory. The reader checks PCM during playback, validates the completed files after detaching, then returns take IDs for `hear`. Use `file="with-tail.wav"` to include a requested tail. The model receives completed excerpts. No live PCM is sent over a network. These takes never populate the edit baseline cache.
+- The bridge screens buffer boundaries for isolated clicks. A suspect passage gets a fresh Live resampling pass after verified removal. Check each take’s `route` (`MRecorder` or `Live`). The total includes setup, cleanup and retries. Click detection can miss a dropout or reject a legitimate sharp attack. Resampling uses the existing temporary recording track and restores its state. Other errors stop the batch.
+- If interrupted, check Main and transport before retrying. A disconnect, new recording or unexpected chain change may leave a generated `GS… Glass Steps MRecorder` rack. After stopping safely, remove only that exact temporary rack if still present. Do not undo into the recording rack or save a copy with it attached. The bridge retains raw files including the excluded warm-up and any rejected takes.
+
+For the disposable Study fixture use the PowerShell variables above and run `& $python (Join-Path $root 'app\benchmark_tap.py') $session`. Add `--bars 2 4 6 8 --pre 1` to test pre-roll. It times independent passes, verifies state, then reports stereo cross-correlation lag and unshifted sample errors. Independent performances can differ. See [the simultaneous signal check and benchmark](LISTENING.md).
+
 ## Auditioning instrument presets
 
 1. Run `preset_search(query="Slide Pluck",source="live")` for Live Sounds or `preset_search(query="Droplet Vibes",source="serum")`. Narrow broad searches. Live searches the first 100 browser matches for .adg and .adv sounds. Serum searches .SerumPreset paths under Documents/Xfer/Serum 2 Presets/Presets. An optional exact tag filter reads local headers. Tags alone cannot confirm MPE response.

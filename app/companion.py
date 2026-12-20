@@ -39,6 +39,7 @@ import note_edits
 import plugins
 import presets
 import efficient
+import tap
 import versions
 import expression
 from pydantic import BaseModel, ConfigDict, Field
@@ -332,6 +333,42 @@ async def clip_notes(
                 limit,
             ),
         )
+
+
+class Passage(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    bar: int = Field(ge=1)
+    bars: int = Field(ge=1, le=16)
+    pre: float = 1
+    tail: float = 0
+
+
+@app.tool()
+async def stream_sections(session: str, sections: list[Passage]) -> dict:
+    """Optional MRecorder context batch after Main devices, before unity Main fader. Suspect clicks trigger Live resampling. Stay hands off. Use 1–8 passages (pre in bars, tail in beats, minimum 1.1 s each, maximum 120 s total). Hear each take. Use listen for single takes, automated Main or critical alignment."""
+    from listening import Range
+
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish previous audition")
+        s = b.song()
+        spans = [
+            Range(
+                x.bar,
+                x.bars,
+                s["tempo"],
+                (s["signature_numerator"], s["signature_denominator"]),
+                x.pre,
+                x.tail,
+            )
+            for x in sections
+        ]
+        result = await tap.stream(b, spans)
+        result["takes"] = [
+            dict(efficient.take_summary(t), route=t["report"]["mode"])
+            for t in result["takes"]
+        ]
+        return result
 
 
 @efficient.audition_tool(app)
