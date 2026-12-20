@@ -1,4 +1,23 @@
-# Glass Steps • listening log
+# Ableton MCP Live Listen (AMLL) • listening log
+
+## Simpler and Drum Rack • Brush answers
+
+Live 12.4 Suite on Windows, 120 BPM in 4/4. I heard the eight-bar opening (15a34b1b) and both raw stereo previews for each bars 1–2 trial below. The goal was to answer the chords without masking the backbeat or the higher pitched pickups. Main resampling at 44.1 kHz produced four seconds per take. Every pair measured zero frames of lag at the correlation peak and zero full-scale samples. Times in seconds include separate A and B captures and the interval from last audio delivery to decision, including tool overhead.
+
+| Edit | Audible result and decision | Confidence | A / B references | Capture A / B | Change dB | Decision interval |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| Classic Simpler, trimmed Glass down an octave | Round replies add bounce between the chords. Keep for the next comparison, then roll back the test track | High | d31b7ed7 / 403433c3 | 5.37 / 5.39 | +0.034 | 17.04 |
+| Swap that sample for Low | The pitched answer disappears into the kick. Revert and verify original markers, sample and tuning | High | 8afd83b5 / 9e35dfa3 | 5.30 / 5.17 | +0.083 | 17.54 |
+| Drum Rack with Soft rim and Dust, choke group 1 | The dry tick fills a gap and the second reply is softer. Keep | High | bf0fd82a / 03000cc7 | 5.28 / 5.42 | +0.014 | 18.33 |
+| Substitute a kick on pad 38 | Two low hits bunch together. Save and reload interrupted the decision | High | 57f68a11 / d53e990b | 5.54 / 5.39 | +0.052 | — |
+| Restore rim using the reopened pad | The papery attack leaves the bass clear. Keep | High | 558f2810 / 56e55030 | 5.45 / 5.46 | −0.022 | 22.86 |
+| Substitute trimmed Glass, +7 semitones and 4 cents | This anticipates the high melody too literally. Revert | High | c1f5022e / e30b79f8 | 5.57 / 5.36 | +0.018 | 22.54 |
+| Trigger a stereo mix sample in 16 equal slices | A faint double at the bar ends adds little on replay. Revert | Medium | da41d62a / cef8b5fb | 5.60 / 5.34 | +0.036 | 33.79 |
+| Shorten Dust to 20–60 ms, Classic, gain 0.66, choke off | The high breath sounds very similar on replay. No reliable improvement. Revert | Medium | ceeffeb1 / a3e22ee0 | 5.51 / 5.34 | +0.016 | 24.97 |
+
+The test copy reopened with the kick still on pad 38 and new object IDs. I checked the reopened sample, MIDI and 63 previous parameter values by name, marked the pending comparison interrupted and auditioned the rim with a fresh ID. This required manual reconciliation. The old ticket did not perform a rollback. A later swap on that same pad restored both pad states and the Set fingerprint. A fresh Codex MCP process rejected a stale ID before the Dust test and verified the complete readback after reverting it.
+
+I heard bars 1–8 again through MRecorder after Main processing (8c14ab94, 16.17 s capture, 20.91 s total). The little replies give the opening two bars extra movement, then leave space for the repeated high figure. The saved copy contains both one-shots and four MIDI notes. The temporary recorder is absent and the source Set checksum is unchanged.
 
 ## Sample sequencing and clip edits • Glass pickups
 

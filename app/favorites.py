@@ -11,7 +11,7 @@ from listening import require
 
 
 def library():
-    if override := os.getenv("GLASS_STEPS_LIBRARY"):
+    if override := os.getenv("AMLL_LIBRARY") or os.getenv("GLASS_STEPS_LIBRARY"):
         return Path(override)
     cfg = (
         Path(os.getenv("APPDATA", Path.home() / "AppData/Roaming"))
@@ -68,7 +68,7 @@ def catalog(color=1, folder=None, db=None):
         plugins = {}
         warnings.append("Plug-in index unavailable. Check Live's browser.")
     if not folder.is_dir():
-        warnings.append("No collection metadata. Check GLASS_STEPS_LIBRARY.")
+        warnings.append("No collection metadata. Check AMLL_LIBRARY.")
     items = {}
     for path in folder.glob("*.xmp"):
         try:

@@ -22,7 +22,7 @@ TEMPLATE = (
 SHELL = "ab6056cf8732af549bd694cadbe0510494dcfa9cfdf7dee659829e9feb70ecd8"
 UID = "4d656c64-6170-726f-4d52-65634d526563"
 MAIN = "live_set master_track"
-TITLE = "Glass Steps MRecorder"
+TITLE = "AMLL MRecorder"
 
 PLUGIN = Path("C:/Program Files/Common Files/VST3/MeldaProduction/Tools/MRecorder.vst3")
 BUILD = "f1679c1508396c9d22b2dc55cc6a400439f50b7d59c21d3523bad062706b4ae0"
@@ -47,7 +47,7 @@ def rack_bytes(directory):
     settings = (
         b"\0MBXXMRecordersettings\0A#\x001\x01A#Path\x00s"
         + str(directory).encode("ascii")
-        + b"\0A#Filename\0sGlassSteps\0A#FilenamePostfix\x001\x01A#Record\x001\x01A#PauseWhenPlaybackDisabled\x001\x01A#RestartWhenPlaybackStarts\x001\x01AVersion\x004\x00\x07\x11\x00~"
+        + b"\0A#Filename\0sAMLL\0A#FilenamePostfix\x001\x01A#Record\x001\x01A#PauseWhenPlaybackDisabled\x001\x01A#RestartWhenPlaybackStarts\x001\x01AVersion\x004\x00\x07\x11\x00~"
     )
     state = zlib.compress(settings, 9)
     return serum_rack.vst_rack(data, TITLE, UID, state, state, effect=True)
@@ -81,9 +81,7 @@ class Tap:
         self.fingerprint = b.fingerprint()
         self.original = chain(b)
         require(
-            not any(
-                TITLE in d["name"] or d["name"] == "MRecorder" for d in self.original
-            ),
+            not any("MRecorder" in d["name"] for d in self.original),
             "Existing recorder on Main",
         )
         self.rack = None
@@ -264,7 +262,7 @@ def stream_head(directory, prior):
     require(
         path.resolve() == path
         and path.stat().st_nlink == 1
-        and path.name.startswith("GlassSteps"),
+        and path.name.startswith("AMLL"),
         "Unexpected stream path",
     )
     with path.open("rb") as f:

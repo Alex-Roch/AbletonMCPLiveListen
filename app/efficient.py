@@ -176,6 +176,7 @@ def compact(result):
                 "base",
                 "version",
                 "audio_track",
+                "sampler_track",
             )
             if k in result
         },

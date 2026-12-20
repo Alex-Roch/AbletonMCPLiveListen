@@ -5,7 +5,7 @@ import asyncio
 import sys
 from pathlib import Path
 from contextlib import contextmanager
-from MCP_Server import simulator
+from MCP_Server import fake_live, simulator
 from bridge import Bridge
 from listening import Range, compare, save, require
 from groove import build, render
@@ -28,6 +28,16 @@ def simulated(folder):
             sentinel = folder / "identity.als"
             sentinel.write_text("simulator only")
             sim.song.file_path = str(sentinel)
+            # The pinned stock kit models pad.chains but omits rack.chains.
+            kit = sim.song.tracks[0].devices[0]
+            if not hasattr(kit, "chains"):
+                kit.chains = []
+                for pad in kit.drum_pads:
+                    if pad.chains:
+                        chain = fake_live.FakeDrumChain()
+                        chain.name, chain.in_note = pad.name, pad.note
+                        pad.chains = [chain]
+                        kit.chains.append(chain)
             b = Bridge(folder, sentinel)
             try:
                 yield b, sim

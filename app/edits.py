@@ -7,6 +7,7 @@ from pathlib import Path
 
 import anyio
 import audio_clips
+import samplers
 import note_edits
 import plugins
 import efficient
@@ -86,6 +87,8 @@ def phrase(notes, length):
 def prepare(b, spec, span):
     kind = spec["kind"]
     rows = b.get("live_set tracks", "name has_midi_input has_audio_output")
+    if kind == "sampler":
+        return samplers.prepare(b, spec)
     if kind == "audio":
         spec["track"] = len(rows)
         return dict(tracks=[r["$id"] for r in rows], **audio_clips.plan(spec, span))
@@ -96,6 +99,14 @@ def prepare(b, spec, span):
         phrase(spec["notes"], span.measure * span.bars)
         spec.update(start=span.start, length=span.measure * span.bars)
     if kind == "instrument":
+        if "voices" in spec:
+            spec["track"] = len(rows)
+            return dict(
+                tracks=[r["$id"] for r in rows],
+                files=samplers.plan(
+                    spec["voices"], spec["notes"], spec["instrument"] == "Drum Rack"
+                ),
+            )
         require(
             "plugin" in spec or "preset" in spec or spec["instrument"] in INSTRUMENTS,
             "Unsupported stock instrument",
@@ -178,6 +189,8 @@ def apply(b, tx):
         tx["owned"] = p["$id"]
         return
     with upstream.playhead_put_back(), upstream.arms_put_back():
+        if kind == "sampler":
+            return samplers.edit(b, tx)
         if kind == "audio_edit":
             return audio_clips.change(b, tx)
         if kind in ("instrument", "audio"):
@@ -218,6 +231,8 @@ def apply(b, tx):
             tx["instrument"] = upstream.insert_devices(ref(t), [[spec["instrument"]]])[
                 0
             ][0]
+            if "voices" in spec:
+                samplers.create(b, tx)
         else:
             t = old["track"]
         if kind in ("effect", "automation"):
@@ -243,6 +258,8 @@ def write_phrase(b, tx, t):
 def readback(b, tx):
     spec = tx["spec"]
     i, kind = spec["track"], spec["kind"]
+    if kind == "sampler":
+        return samplers.read_edit(b, tx)
     if kind == "audio_edit":
         return audio_clips.edit_readback(b, tx)
     if kind == "notes":
@@ -292,9 +309,14 @@ def readback(b, tx):
         require(
             len(devices) == 1
             and devices[0]["$id"] == tx["instrument"]
-            and devices[0]["name"] == spec["instrument"],
+            and devices[0]["name"]
+            == (
+                spec["name"] if spec["instrument"] == "Simpler" else spec["instrument"]
+            ),
             "Instrument readback failed",
         )
+        if "voices" in spec:
+            samplers.read_new(b, tx)
         if "synth" in tx:
             require(
                 presets.serum_rack.verify(b, devices[0], spec["preset"]) == tx["synth"],
@@ -356,7 +378,9 @@ def restore(b, tx):
         set_value(b, ref(p), p["value"])
     else:
         with upstream.playhead_put_back(), upstream.arms_put_back():
-            if kind == "audio_edit":
+            if kind == "sampler":
+                samplers.restore(b, tx)
+            elif kind == "audio_edit":
                 audio_clips.change(b, tx, inverse=True)
             elif kind in ("instrument", "audio"):
                 rows = b.get("live_set tracks", "name")
@@ -618,6 +642,8 @@ async def finish_pair(b, tx, ticket, a, bar, bars, intent):
         }
     if spec["kind"] in ("audio", "audio_edit"):
         pair["audio_track"] = spec["track"]
+    if "voices" in spec or spec["kind"] == "sampler":
+        pair["sampler_track"] = spec["track"]
     efficient.offer(b, pair, tx["state"])
     save(b.folder / (ticket + "-pair.json"), pair)
     return pair

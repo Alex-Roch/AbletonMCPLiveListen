@@ -329,6 +329,9 @@ class Bridge:
         ]
         if maps:
             self.populate(maps)
+        from samplers import fingerprint_samples
+
+        fingerprint_samples(self, state["tracks"])
         self.random_notes = any(
             n.get("probability", 1) != 1 or n.get("velocity_deviation", 0) != 0
             for t in state["tracks"]

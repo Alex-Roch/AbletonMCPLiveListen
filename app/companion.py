@@ -41,11 +41,15 @@ import presets
 import efficient
 import tap
 import audio_clips
+import samplers
 import versions
 import expression
 from pydantic import BaseModel, ConfigDict, Field
 
-RUNS = Path(os.getenv("GLASS_STEPS_RUNS", str(WORK / "sessions")))
+PROGRAM = "Ableton MCP Live Listen (AMLL)"
+RUNS = Path(
+    os.getenv("AMLL_RUNS") or os.getenv("GLASS_STEPS_RUNS", str(WORK / "sessions"))
+)
 client = None
 lock = asyncio.Lock()
 
@@ -131,7 +135,7 @@ async def life(server):
 
 
 app = MCPServer(
-    "Ableton Live | Glass Steps",
+    PROGRAM,
     lifespan=life,
     instructions=(
         "For an existing Set, start with remix_status and inspect_set. Never record or edit the original. "
@@ -139,6 +143,7 @@ app = MCPServer(
         "Check remix_status again. Do not use study on an existing song. "
         "Use project_recap to resume. Request detail=true only when needed. Listen in context with listen and hear(take,blocks). Start with 8 bars, 1–2 for tweaks, 4 for phrases or transitions. "
         "Use sample_info and hear_sample for local audio, try_audio_sequence for new Arrangement regions and audio_clip before try_audio_edit. "
+        "Use try_simpler or try_drum_rack for sampled MIDI. Inspect sampler_info before try_sampler_edit. "
         "Set reuse=true only during uninterrupted exclusive work without external edits, changing samples or unstable patches. Otherwise refresh. Reuse an already heard take in context. "
         "Prefer direct tools and favorites. Group dependent edits. Use GUI only for gaps. Restore original knob values after Configure. "
         "For pitch/MPE and existing envelopes save the copy, read targets, stage, open version and compare. Keep there or reopen baseline to revert. "
@@ -500,6 +505,88 @@ async def try_edit_notes(
         track=track,
         clip=clip,
         changes=[p.model_dump(exclude_none=True) for p in changes],
+    )
+
+
+@app.tool()
+async def sampler_info(track: int, device: int = 0, pad: int | None = None) -> dict:
+    """Inspect a Simpler or list Drum Rack chains. Pass pad MIDI note for a single pad's Simpler ID, markers in frames and settings."""
+    async with lock:
+        return samplers.describe(live(), track, device, pad)
+
+
+@efficient.audition_tool(app)
+async def try_simpler(
+    session: str,
+    name: str,
+    voice: samplers.Voice,
+    notes: list[Note],
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Add editable Simpler and MIDI on a new track. Absolute local path, optional in/out seconds, gain (0.4 unity), semitones and cents. Classic, one_shot or slicing with 2–64 equal regions from MIDI 36. Notes relative in quarter notes. Hear A/B then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="instrument",
+        instrument="Simpler",
+        name=name,
+        voices=[voice.model_dump(exclude_none=True)],
+        notes=notes,
+    )
+
+
+@efficient.audition_tool(app)
+async def try_drum_rack(
+    session: str,
+    name: str,
+    pads: list[samplers.Pad],
+    notes: list[Note],
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Create a Drum Rack, 1–16 named Simpler pads and MIDI. Per pad give note, absolute local path, optional source seconds, gain, pitch, mode and choke (0 off, 1–16 groups). Notes relative in quarter notes. Hear A/B then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="instrument",
+        instrument="Drum Rack",
+        name=name,
+        voices=[v.model_dump(exclude_none=True) for v in pads],
+        notes=notes,
+    )
+
+
+@efficient.audition_tool(app)
+async def try_sampler_edit(
+    session: str,
+    track: int,
+    device: int,
+    device_id: int,
+    patch: samplers.Change,
+    bar: int,
+    bars: int,
+    intent: str,
+    pad: int | None = None,
+) -> dict:
+    """Use sampler_info device_id. For Drum Rack specify rack device index and pad MIDI note. Replace a simple unwarped source by absolute path or change trim seconds, gain, pitch, mode or choke group. Affects the instrument across the Set. Hear A/B then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="sampler",
+        track=track,
+        device=device,
+        device_id=device_id,
+        pad=pad,
+        patch=patch.model_dump(exclude_none=True),
     )
 
 
@@ -1107,7 +1194,7 @@ async def main(a):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description=PROGRAM)
     p.add_argument(
         "action",
         choices="serve prepare doctor inspect study calibrate blind pending capture".split(),

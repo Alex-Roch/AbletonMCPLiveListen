@@ -54,7 +54,7 @@ foreach ($src in @('AbletonMCP_Remote_Script\__init__.py','MCP_Server\bundled_ab
     if ((Get-FileHash -LiteralPath (Join-Path $repo $src)).Hash -ne $hash) {throw 'Remote Script hash mismatch'}
 }
 $python=Join-Path $repo '.venv\Scripts\python.exe'
-$cacheDir=if ($env:GLASS_STEPS_CACHE) {$env:GLASS_STEPS_CACHE} else {Join-Path $work 'cache'}
+$cacheDir=if ($env:AMLL_CACHE) {$env:AMLL_CACHE} elseif ($env:GLASS_STEPS_CACHE) {$env:GLASS_STEPS_CACHE} else {Join-Path $work 'cache'}
 Push-Location $repo
 try {
     uv sync --frozen --no-install-project --python 3.14.2 --cache-dir $cacheDir
@@ -85,5 +85,5 @@ args = ['-B', '$entry', 'serve']
 cwd = '$PSScriptRoot'
 tool_timeout_sec = 240
 startup_timeout_sec = 30
-env = { GLASS_STEPS_RUNS = '$runs', PYTHONUTF8 = '1' }
+env = { AMLL_RUNS = '$runs', PYTHONUTF8 = '1' }
 "@

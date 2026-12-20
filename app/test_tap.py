@@ -12,7 +12,7 @@ from listening import Range
 
 
 def test_empty_placeholder_and_ambiguous_stream(tmp_path):
-    placeholder = tmp_path / "GlassSteps0.wav"
+    placeholder = tmp_path / "AMLL0.wav"
     header = bytearray(84)
     for offset, value in [(0, b"RIFF"), (8, b"WAVE"), (52, b"fmt "), (76, b"data")]:
         header[offset : offset + 4] = value
@@ -22,7 +22,7 @@ def test_empty_placeholder_and_ambiguous_stream(tmp_path):
     assert tap.stream_head(tmp_path, set()) is None
     placeholder.write_bytes(header + bytes(4096))
     assert tap.stream_head(tmp_path, set())[0] == placeholder
-    second = tmp_path / "GlassSteps1.wav"
+    second = tmp_path / "AMLL1.wav"
     second.write_bytes(bytes(4180))
     with pytest.raises(RuntimeError, match="Ambiguous"):
         tap.stream_head(tmp_path, set())
@@ -72,7 +72,7 @@ def fixture(tmp_path):
 def test_cancelled_browser_after_insert(tmp_path, monkeypatch):
     b = fixture(tmp_path)
     data = b"test"
-    name = f"GS{tap.serum_rack.sha(data)[:16]} {tap.TITLE}"
+    name = f"AMLL{tap.serum_rack.sha(data)[:16]} {tap.TITLE}"
     rack = {"name": name, "class_name": "AudioEffectGroupDevice", "$id": 19}
     monkeypatch.setattr(tap, "rack_bytes", lambda folder: data)
     monkeypatch.setattr(tap.serum_rack, "find", AsyncMock(return_value=5))

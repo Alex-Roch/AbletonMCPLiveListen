@@ -1,6 +1,8 @@
-# Glass Steps
+# Ableton MCP Live Listen (AMLL)
 
 A Windows Python companion for Codex and Ableton Live 12.4. Listen to the stereo Arrangement, audition one musical change on a saved copy, then keep it or restore the earlier version. MIDI clips and devices stay editable in Live. The repository contains code and [listening notes](LISTENING.md). Music, recordings, local settings and decision files stay on the workstation.
+
+**Upgrading from Glass Steps**. Keep the existing `ableton_live` Codex entry, matched Remote Script, installation directory and reservations. The GitHub repository stays at `Alex-Roch/glass-steps`. Start a fresh Codex session after updating the Python files. The old `GLASS_STEPS_RUNS`, `GLASS_STEPS_LIBRARY` and `GLASS_STEPS_CACHE` settings still work. The corresponding `AMLL_` variables take priority. Leave old samples and racks in place. New imports and generated racks use AMLL folders.
 
 ## Fast start with an existing copy
 
@@ -39,7 +41,7 @@ Use only the disposable 120 BPM study copy with Study Rim at track 5 and Study G
 
 ```powershell
 $root = Join-Path $env:LOCALAPPDATA 'GlassSteps'
-$env:GLASS_STEPS_RUNS = Join-Path $env:USERPROFILE 'Documents\Ableton\Remix Copies'
+$env:AMLL_RUNS = Join-Path $env:USERPROFILE 'Documents\Ableton\Remix Copies'
 $python = Join-Path $root 'work\upstream\.venv\Scripts\python.exe'
 $session = Read-Host 'Verified study session ID'
 & $python (Join-Path $root 'app\benchmark.py') --test-copy $session --reuse
@@ -58,15 +60,47 @@ The optional path needs the tested MRecorder 17.07 VST3 at its default Windows l
 - Stay hands off through cleanup. The bridge runs a 1.1-second warm-up four beats past Live’s last event, then starts each passage separately. Avoid external gear, free-running inputs and tempo or meter changes. The warm-up can contain sound from devices. Only the requested takes are returned. Live may mark the copy modified and retain undo history.
 - MRecorder streams stereo float WAVs to a private local evidence directory. The reader checks PCM during playback, validates the completed files after detaching, then returns take IDs for `hear`. Use `file="with-tail.wav"` to include a requested tail. The model receives completed excerpts. No live PCM is sent over a network. These takes never populate the edit baseline cache.
 - The bridge screens buffer boundaries for isolated clicks. A suspect passage gets a fresh Live resampling pass after verified removal. Check each take’s `route` (`MRecorder` or `Live`). The total includes setup, cleanup and retries. Click detection can miss a dropout or reject a legitimate sharp attack. Resampling uses the existing temporary recording track and restores its state. Other errors stop the batch.
-- If interrupted, check Main and transport before retrying. A disconnect, new recording or unexpected chain change may leave a generated `GS… Glass Steps MRecorder` rack. After stopping safely, remove only that exact temporary rack if still present. Do not undo into the recording rack or save a copy with it attached. The bridge retains raw files including the excluded warm-up and any rejected takes.
+- If interrupted, check Main and transport before retrying. A disconnect, new recording or unexpected chain change may leave a generated `AMLL… AMLL MRecorder` rack. After stopping safely, remove only that exact temporary rack if still present. Do not undo into the recording rack or save a copy with it attached. The bridge retains raw files including the excluded warm-up and any rejected takes.
 
 For the disposable Study fixture use the PowerShell variables above and run `& $python (Join-Path $root 'app\benchmark_tap.py') $session`. Add `--bars 2 4 6 8 --pre 1` to test pre-roll. It times independent passes, verifies state, then reports stereo cross-correlation lag and unshifted sample errors. Independent performances can differ. See [the simultaneous signal check and benchmark](LISTENING.md).
+
+## Simpler and Drum Rack
+
+> Use AMLL on the open verified remix copy. Inspect the Set and listen to bars 1–8. Preview C:\Samples\Rim.wav and C:\Samples\Air.wav. Try a two-bar Drum Rack answer on pads 38 and 42 with the second reply slightly softer. Compare both takes in the mix, keep only if the backbeat still has space and verify the result.
+
+Use `sample_info` and `hear_sample` first. Each creation tool adds one MIDI track, a stock instrument and an editable Arrangement clip. Use `start_time` and `duration` in quarter notes relative to the requested audition. Replace the session and local paths in this tested `try_drum_rack` example.
+
+```json
+{
+  "session": "<verified session>", "name": "Brush answers",
+  "bar": 1, "bars": 2, "intent": "Let a dry rim answer the chord without covering the backbeat",
+  "pads": [
+    {"note": 38, "name": "Soft rim", "path": "C:/Samples/Rim.wav", "out_seconds": 0.098, "gain": 0.43, "semitones": -4, "choke": 1},
+    {"note": 42, "name": "Dust", "path": "C:/Samples/Air.wav", "out_seconds": 0.095, "gain": 0.57, "semitones": -5, "choke": 1}
+  ],
+  "notes": [
+    {"pitch": 42, "velocity": 78, "start_time": 1.725, "duration": 0.25},
+    {"pitch": 38, "velocity": 87, "start_time": 2.25, "duration": 0.25},
+    {"pitch": 42, "velocity": 74, "start_time": 5.725, "duration": 0.25},
+    {"pitch": 38, "velocity": 81, "start_time": 6.25, "duration": 0.25}
+  ]
+}
+```
+
+- `try_drum_rack` supports 1–16 named pads on distinct MIDI notes 0–127. Use `one_shot` (default) or `classic`. Set `choke` to 0 for independent playback or 1–16 for a shared choke group. Every note must address a loaded pad.
+- `try_simpler` takes the same outer arguments with a single `voice` in place of `pads`. Example voice for the notes above is `{"path":"C:/Samples/Loop.wav","mode":"slicing","regions":16}`. Slicing maps 2–64 equal regions from MIDI 36. For melodic playing use `classic` (default) or `one_shot` and omit `regions`.
+- Both tools import unwarped local media under the same format and size limits as audio clips below. Use optional `in_seconds` and exclusive `out_seconds` in the source file. Live reports inclusive frame markers. Set absolute `gain` from 0 to 1 (new voices default to 0.4), `semitones` from −48 to 48 and `cents` from −50 to 50.
+- For existing instruments use `sampler_info(track,device)` with zero-based indices. On a rack this lists chains. Add `pad=38` to inspect the pad and obtain its Simpler's `device_id`. Call `try_sampler_edit` with that ID, the same track, device and optional pad, plus session, bar, bars, intent and a `patch` such as `{"path":"C:/Samples/Rim.wav","out_seconds":0.098,"semitones":-4}`. Replacement uses the complete new file unless trimmed. Other edits retain unspecified bounds. Use `choke` only on pads. Changes affect every clip playing that instrument.
+- Target one loaded, single-sample Simpler directly on the track or in a single pad chain. Empty, layered and nested targets are unsupported. Replacement requires a simple unwarped, unsliced source. Existing slicing maps are protected against trimming and mode changes. Automated tuning controls are guarded. Use a new instrument for complex sources.
+- Hear A and B, then call `decision`. Reverting a new track removes the owned track. Reverting a pad edit checks the device and audio identity and restores the previous sample and controls. Imported files remain for Live history. Finish decisions before closing the Set. A reload can invalidate all object IDs. Stop on a stale ticket, reconcile the saved state and inspect fresh IDs before another audition.
+
+AMLL adapts the pad and sample operations from the two MIT projects linked below. All reads and writes use the same pinned CanArslanDev connection.
 
 ## Audio samples and Arrangement clips
 
 > Check the open verified remix copy and listen to bars 1–2. Preview my sample at C:\Samples\Glass.wav. Use try_audio_sequence to play two short pickups before the first backbeat of each bar, an octave up then eleven semitones up. Use Tones and keep the source editable. Hear A and B, decide, and verify the result. Revert if the pickups crowd the lead.
 
-1. Use `sample_info(path)` for duration in seconds, channels, rate, frames and SHA-256. Use `hear_sample(path,offset=0)` for up to four seconds of native preview. Mono is duplicated to stereo for delivery. Choose an absolute local WAV, AIFF or FLAC path, mono or stereo at 8–192 kHz. The bridge copies the complete file into the project under `Samples\Imported\Glass Steps` before Live analyzes it. Original audio and analysis sidecars stay intact.
+1. Use `sample_info(path)` for duration in seconds, channels, rate, frames and SHA-256. Use `hear_sample(path,offset=0)` for up to four seconds of native preview. Mono is duplicated to stereo for delivery. Choose an absolute local WAV, AIFF or FLAC path, mono or stereo at 8–192 kHz. The bridge copies the complete file into the project under `Samples\Imported\AMLL` before Live analyzes it. Original audio and analysis sidecars stay intact.
 2. Call `try_audio_sequence` on a verified copy. The example below assumes a two-second pitched source, 4/4 and 120 BPM. Replace the session and both paths. One call adds one audio track with separately editable, non-looping Arrangement clips. The initial track fader is 0.62 in Live units. The tool checks the occupied time of every region before loading it.
 
 ```json
@@ -104,7 +138,7 @@ Audio controls adapt the property handling in [wstierhout v2.0.1](https://github
 The Windows setup pins [serum2-preset-loader](https://github.com/wiillownet/serum2-preset-loader) 0.7.0, cbor2 6.3.0 and zstandard 0.26.0. The converter supplies VST3 processor and controller states. The bridge reads a hash-checked local Live 12 Suite Core Library rack, removes its original devices and references, and inserts the Serum 2 instrument state. No Core Library file or Xfer preset is overwritten. Re-run Setup.ps1 after upgrading from older versions.
 
 - Verified on Live 12.4 Suite and Serum 2.0.23 with two factory plucks. The rack format is version-sensitive. A different Core Library, preset above 16 MiB, missing dependencies or unsupported conversion can require the editor path. Check the actual sound, especially when samples, user wavetables or MPE are involved. The bridge verifies the selected file, rack hash, chain and active plug-in. It cannot read Serum's entire live internal state.
-- Live indexes the generated .adg in `Glass Steps Racks` beside the verified Set. Rack files are content-addressed, capped together at 128 MiB and retained after rollback for repeat loads and Live history. They contain local preset data. Keep them private. The original and an Explorer duplicate may share this project folder.
+- Live indexes the generated .adg in `AMLL Racks` beside the verified Set. Rack files are content-addressed, capped together at 128 MiB and retained after rollback for repeat loads and Live history. They contain local preset data. Keep them private. The original and an Explorer duplicate may share this project folder.
 - The synth and MIDI remain editable. Existing top-level controls see the Rack. Use `editor=true` if you need a top-level Serum instance for Configure. Save As, staged Set reloads, hidden controls and some vendor editors can still require GUI assistance.
 
 ## Edits
@@ -188,7 +222,7 @@ Supported top-level controls include Utility Output and Balance, Reverb Dry/Wet,
 
 #### Working with an unfamiliar plug-in
 
-1. Prefer `favorite_devices()`. This reads Live 12 collection XMP and the most recent local plug-in database checkpoint. It lists possible matches by device name, including the parent device for .adv presets. Verify the actual instance and format. The index can be stale and does not establish licensing or the active preset. Set `GLASS_STEPS_LIBRARY` to the User Library folder if detection fails. The bridge never scans binaries, authorizes a plug-in or changes the collection.
+1. Prefer `favorite_devices()`. This reads Live 12 collection XMP and the most recent local plug-in database checkpoint. It lists possible matches by device name, including the parent device for .adv presets. Verify the actual instance and format. The index can be stale and does not establish licensing or the active preset. Set `AMLL_LIBRARY` to the User Library folder if detection fails. The bridge never scans binaries, authorizes a plug-in or changes the collection.
 2. Inspect the loaded top-level device using `device_parameters`. Look at the current value, `$display`, original name, availability and automation state. For a missing knob use [Live Configure](https://www.ableton.com/en/live-manual/12/working-with-instruments-and-effects/#plug-in-configure-mode) on the copy, move the control in the plug-in, exit Configure, save and rescan. A mapped top-level Rack Macro can expose a nested control. Check everything assigned to that macro. Controls private to the plug-in GUI remain unavailable.
 3. For a static trial, call `parameter_scale` and pass one returned raw value to `try_parameter`. VSTs sometimes report a switch as a continuous float. Inspect the displayed choices and avoid interpolating switches. A readout can have a nonlinear scale. Prefer a small audible trial. Return to A if the intended effect is unclear.
 4. For an envelope, use the saved units from `automation_targets` and the version procedure below. The bridge matches configured VST2/VST3 float slots by saved plug-in, unique control name, parameter ID and automation target. It accepts a normalized internal range and a finite increasing saved range. Never infer the saved range from the displayed text. For example, kHs Attack at raw 0.5 shows 0% and has a saved value of 0. Wider Amount at raw 0.5 shows 100% and stores 0.5.
@@ -233,7 +267,7 @@ The script provisions Python 3.14.2 via uv, checks out [ableton-live-mcp v2.5.2]
 
 1. Start Live. Assign AbletonMCP to an empty Control Surface slot with both ports set to None. Leave authentication enabled.
 2. Run the diagnostic below before connecting Codex. Add the single printed `[mcp_servers.ableton_live]` block to `%USERPROFILE%\.codex\config.toml`. Start a fresh Codex session. Do not run the upstream server alongside the companion.
-3. The default Codex configuration puts reservations in Documents under Ableton\Remix Copies. For CLI access to those copies set `GLASS_STEPS_RUNS` to the same path. Otherwise the CLI uses `work\sessions`.
+3. The default Codex configuration puts reservations in Documents under Ableton\Remix Copies. For CLI access to those copies set `AMLL_RUNS` to the same path. Otherwise the CLI uses `work\sessions`.
 
 ```powershell
 $python = (Resolve-Path .\work\upstream\.venv\Scripts\python.exe).Path

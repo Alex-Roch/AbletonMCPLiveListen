@@ -85,7 +85,7 @@ def source(path):
 
 def imported(parent, src):
     # Live may create .asd files. Never give the artist's source path to Live.
-    folder = parent / "Samples" / "Imported" / "Glass Steps"
+    folder = parent / "Samples" / "Imported" / "AMLL"
     require(folder.resolve() == folder, "Linked media folder")
     folder.mkdir(exist_ok=True, parents=True)
     p = Path(src["path"])

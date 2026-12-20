@@ -17,7 +17,7 @@ TEMPLATE = Path(
 )
 SHELL_HASH = "af6fbfccd4034254305918a1cee6017103d97e63a3a2f312067c6b7bb9ed642e"
 UID = "56534558-6673-5073-6572-756d20320000"
-FOLDER = "Glass Steps Racks"
+FOLDER = "AMLL Racks"
 
 
 def sha(data):
@@ -128,7 +128,7 @@ def write_rack(parent, name, data):
     require(directory.resolve() == directory, "Linked preset directory")
     directory.mkdir(exist_ok=True)
     title = re.sub(r"[^a-zA-Z0-9 -]", "", name)[:38].strip()
-    filename = f"GS{sha(data)[:16]} {title or 'Serum'}.adg"
+    filename = f"AMLL{sha(data)[:16]} {title or 'Serum'}.adg"
     dest = directory / filename
     require(dest.resolve() == dest, "Linked rack path")
     if not dest.exists():
@@ -160,7 +160,7 @@ async def find(b, path):
             for r in result["results"]
             if r["kind"] == "preset"
             and r["name"] == path.name
-            and r["path"] == f"Current Project/{FOLDER}/{path.name}"
+            and r["path"] == f"Current Project/{path.parent.name}/{path.name}"
         ]
         if len(rows) == 1 and type(rows[0]["id"]) is int:
             return rows[0]["id"]
@@ -183,6 +183,8 @@ async def prepare(b, src, entry):
 
 async def resolve(b, entry):
     path = b.expected.parent / FOLDER / entry["rack"]
+    if entry["rack"].startswith("GS"):
+        path = b.expected.parent / "Glass Steps Racks" / entry["rack"]
     require(
         path.resolve() == path
         and path.stat().st_nlink == 1
