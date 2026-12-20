@@ -42,6 +42,7 @@ def test_plan_targets(monkeypatch):
     source.assert_called_once_with("a")
     with pytest.raises(CheckFailed, match="unique"):
         sm.plan([v, v], [], True)
+    sm.plan([v, dict(v, name="air", nested=True)], [dict(pitch=38)], True)
     slicing = dict(path="a", mode="slicing", regions=16)
     sm.plan([slicing], [dict(pitch=36), dict(pitch=51)], False)
     with pytest.raises(CheckFailed, match="unloaded"):
@@ -50,17 +51,39 @@ def test_plan_targets(monkeypatch):
         sm.plan([v], [dict(pitch=42)], True)
 
 
-def test_reject_layered_empty_and_nested():
+def test_resolve_layers_through_instrument_and_drum_racks():
+    def row(i, kind=None, **fields):
+        return {"$id": i, "name": str(i), "class_name": kind, **fields}
+
+    root = row(1, sm.GROUP)
+    data = {
+        1: [row(2)],
+        2: [row(3, sm.RACK)],
+        3: [row(4, in_note=46), row(5, in_note=46)],
+        4: [row(6, sm.SIMPLER)],
+        5: [row(7, sm.GROUP)],
+        7: [row(8)],
+        8: [row(9, sm.SIMPLER)],
+    }
+
+    def populate(jobs):
+        for parent, key, path, _ in jobs:
+            assert path == f"id {parent['$id']} {key}"
+            parent[key] = deepcopy(data[parent["$id"]])
+
     b = Mock()
-    obj = {"$id": 1, "class_name": sm.RACK}
-    chain = {"$id": 2, "in_note": 38}
-    for rows in ([], [chain, chain]):
-        b.get.return_value = rows
-        with pytest.raises(CheckFailed, match="unlayered"):
-            sm.resolve(b, obj, 38)
-    b.get.side_effect = [[chain], [dict(class_name="InstrumentGroupDevice")]]
-    with pytest.raises(CheckFailed, match="direct"):
-        sm.resolve(b, obj, 38)
+    b.populate = populate
+    assert [d["$id"] for d, _, _ in sm.targets(b, root, 46)] == [6, 9]
+    d, ch, route = sm.resolve(b, root, 46, 9)
+    assert d["$id"] == 9 and ch["$id"] == 5
+    assert [x["chain_id"] for x in route] == [2, 5, 8]
+    assert "chains" not in root
+    for note, ident in [(46, None), (38, 9), (46, 99)]:
+        with pytest.raises(CheckFailed, match="ambiguous"):
+            sm.resolve(b, root, note, ident)
+    data[8] = [root]
+    with pytest.raises(CheckFailed, match="rack tree"):
+        sm.targets(b, root, None)
 
 
 @pytest.fixture
@@ -162,3 +185,100 @@ def test_nested_fingerprint():
 
     assert read(0.5, 1) == read(0.5, 2)
     assert read(0.5, 1) != read(0.6, 1)
+
+
+@pytest.mark.parametrize(
+    "bad", [[0, 30, 30], [0, 40, 20], [1, 30, 50], [0, 25, 100], [0, 20, 40]]
+)
+def test_slice_guards(bad):
+    st = dict(
+        device=dict(playback_mode=2),
+        sample=dict(
+            start_marker=0, end_marker=100, slices=[0, 20, 40], slicing_style=2
+        ),
+    )
+    with pytest.raises(CheckFailed):
+        sm.validate_slices(st, dict(expected_slices=[0, 20, 40], slice_frames=bad))
+
+
+def test_slice_preflight(target):
+    st, spec, _ = target
+    st["device"]["playback_mode"] = 2
+    st["sample"].update(slices=[0, 2500, 5000], slicing_style=2)
+    for patch in [
+        dict(slice_frames=[0, 3000, 5000]),
+        dict(expected_slices=[0, 2501, 5000], slice_frames=[0, 3000, 5000]),
+        dict(expected_slices=[0, 2500, 5000], slice_frames=[0, 5000]),
+        dict(expected_slices=[0, 2500, 5000], slice_frames=[0, 3000, 5000], gain=0.2),
+    ]:
+        with pytest.raises(CheckFailed):
+            sm.prepare(None, dict(spec, patch=patch))
+    with pytest.raises(ValidationError):
+        sm.Change(slice_frames=[0, False])
+
+
+def test_non_crossing_moves_and_partial_recovery():
+    before = [0, 10, 20, 30, 40]
+    after = [0, 5, 10, 40, 45]
+    plan = sm.slice_plan(before, after, 2)
+    assert plan == [
+        ("move_slice", 10, 5),
+        ("move_slice", 20, 10),
+        ("move_slice", 40, 45),
+        ("move_slice", 30, 40),
+    ]
+    assert sm.partial_map(before, plan, [0, 5, 10, 30, 40])
+    assert not sm.partial_map(before, plan, [0, 6, 10, 30, 40])
+    assert sm.partial_map(after, sm.slice_plan(after, before, 2), before)
+
+
+def test_shared_choke_is_guarded(target, monkeypatch):
+    st, spec, _ = target
+    st["chain"] = {"$id": 4}
+    monkeypatch.setattr(sm, "targets", lambda *a: [({}, st["chain"], [])] * 2)
+    with pytest.raises(CheckFailed, match="several"):
+        sm.prepare(None, dict(spec, patch=dict(choke=2)))
+
+
+def test_create_manual_requires_first_frame_and_matching_notes(monkeypatch):
+    monkeypatch.setattr(
+        sm, "source", lambda path: dict(size=100, frames=2000, rate=24000)
+    )
+    voice = dict(mode="slicing", path="a", slice_frames=[0, 1000])
+    sm.plan([voice], [dict(pitch=37)], False)
+    with pytest.raises(CheckFailed, match="First cut"):
+        sm.plan([dict(voice, slice_frames=[1, 1000])], [], False)
+    with pytest.raises(CheckFailed, match="unloaded"):
+        sm.plan([voice], [dict(pitch=38)], False)
+    with pytest.raises(CheckFailed, match="regions or"):
+        sm.plan([dict(voice, regions=2)], [], False)
+
+
+def test_manual_slice_rollback_after_partial_batch(target):
+    st, spec, _ = target
+    st["device"]["playback_mode"] = 2
+    st["sample"].update(slices=[0, 2500, 5000], slicing_style=3)
+    spec.update(patch=dict(expected_slices=[0, 2500, 5000], slice_frames=[0, 4000]))
+    tx = dict(spec=spec, before=sm.prepare(None, spec))
+    b = Mock()
+
+    def batch(name, args):
+        assert name == "batch" and args["stop_on_error"]
+        cmd = args["commands"][0]["params"]
+        assert cmd["path"] == "id 7 sample"
+        if cmd["method"] == "remove_slice":
+            st["sample"]["slices"].remove(cmd["args"][0])
+            return dict(failed=1, results=[])
+        assert cmd["method"] == "insert_slice" and cmd["args"] == [2500]
+        st["sample"]["slices"].insert(1, 2500)
+        return dict(failed=0, results=[{}])
+
+    b.send_command.side_effect = batch
+    with pytest.raises(CheckFailed, match="update failed"):
+        sm.edit(b, tx)
+    assert st["sample"]["slices"] == [0, 5000]
+    sm.restore(b, tx)
+    assert st == tx["before"]["voice"]
+    st["sample"]["slices"] = [0, 4001]
+    with pytest.raises(CheckFailed, match="Unexpected"):
+        sm.restore(b, tx)

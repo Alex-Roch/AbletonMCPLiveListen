@@ -509,10 +509,12 @@ async def try_edit_notes(
 
 
 @app.tool()
-async def sampler_info(track: int, device: int = 0, pad: int | None = None) -> dict:
-    """Inspect a Simpler or list Drum Rack chains. Pass pad MIDI note for a single pad's Simpler ID, markers in frames and settings."""
+async def sampler_info(
+    track: int, device: int = 0, pad: int | None = None, device_id: int | None = None
+) -> dict:
+    """Inspect a Simpler or list nested targets in an Instrument or Drum Rack. Filter by drum pad note. Select a layer by returned device_id for settings and slice frames."""
     async with lock:
-        return samplers.describe(live(), track, device, pad)
+        return samplers.describe(live(), track, device, pad, device_id)
 
 
 @efficient.audition_tool(app)
@@ -525,7 +527,7 @@ async def try_simpler(
     bars: int,
     intent: str,
 ) -> dict:
-    """Add editable Simpler and MIDI on a new track. Absolute local path, optional in/out seconds, gain (0.4 unity), semitones and cents. Classic, one_shot or slicing with 2–64 equal regions from MIDI 36. Notes relative in quarter notes. Hear A/B then decide."""
+    """Add editable Simpler and MIDI on a new track. Absolute local path, optional in/out seconds, gain (0.4 unity), semitones and cents. Classic, one_shot or slicing from MIDI 36 with either regions (2–64) or manual slice_frames including the start marker. Notes relative in quarter notes. Hear A/B then decide."""
     return await new_edit(
         session,
         bar,
@@ -549,7 +551,7 @@ async def try_drum_rack(
     bars: int,
     intent: str,
 ) -> dict:
-    """Create a Drum Rack, 1–16 named Simpler pads and MIDI. Per pad give note, absolute local path, optional source seconds, gain, pitch, mode and choke (0 off, 1–16 groups). Notes relative in quarter notes. Hear A/B then decide."""
+    """Create a Drum Rack with 1–16 named voices and MIDI. Repeat a note with distinct layer names, nested=true for an Instrument Rack inside the pad. Give note, absolute path, optional trim, gain, pitch, mode and choke. Times in quarter notes. Hear A/B then decide."""
     return await new_edit(
         session,
         bar,
@@ -575,7 +577,7 @@ async def try_sampler_edit(
     intent: str,
     pad: int | None = None,
 ) -> dict:
-    """Use sampler_info device_id. For Drum Rack specify rack device index and pad MIDI note. Replace a simple unwarped source by absolute path or change trim seconds, gain, pitch, mode or choke group. Affects the instrument across the Set. Hear A/B then decide."""
+    """Use top-level device index and sampler_info leaf device_id, optionally filter by pad. Replace simple audio or edit trim, gain, pitch, mode or chain choke. For slicing pass only expected_slices and slice_frames as full frame lists, preserving first cut. Add/remove in Manual only. Affects all clips. Hear A/B then decide."""
     return await new_edit(
         session,
         bar,

@@ -8,13 +8,15 @@ One pinned client, including for nested Simpler operations.
 from pathlib import Path
 import time
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from MCP_Server import extended_tools as live
 from audio_clips import imported, source, sha, ref, match
 from listening import require
 
 SIMPLER = "OriginalSimpler"
 RACK = "DrumGroupDevice"
+GROUP = "InstrumentGroupDevice"
+RACKS = (RACK, GROUP)
 CHAIN = "name in_note out_note choke_group mute solo"
 DEVICE = "name class_name"
 SAMPLE = "file_path length sample_rate start_marker end_marker gain warping warp_mode slices slicing_style slicing_sensitivity slicing_beat_division slicing_region_count"
@@ -35,6 +37,9 @@ class Voice(Controls):
     path: str
     mode: Literal["classic", "one_shot", "slicing"] = "classic"
     regions: int | None = Field(default=None, ge=2, le=64, strict=True)
+    slice_frames: list[StrictInt] | None = Field(
+        default=None, min_length=1, max_length=64
+    )
 
 
 class Pad(Controls):
@@ -43,12 +48,19 @@ class Pad(Controls):
     name: str = Field(min_length=1, max_length=48)
     choke: int = Field(default=0, ge=0, le=16, strict=True)
     mode: Literal["classic", "one_shot"] = "one_shot"
+    nested: bool = False
 
 
 class Change(Controls):
     path: str | None = None
     mode: Literal["classic", "one_shot"] | None = None
     choke: int | None = Field(default=None, ge=0, le=16, strict=True)
+    expected_slices: list[StrictInt] | None = Field(
+        default=None, min_length=1, max_length=64
+    )
+    slice_frames: list[StrictInt] | None = Field(
+        default=None, min_length=1, max_length=64
+    )
 
 
 def sample_props(options, frames, rate, prior=None):
@@ -70,15 +82,16 @@ def sample_props(options, frames, rate, prior=None):
 def plan(voices, notes, rack):
     require(
         1 <= len(voices) <= 16 and (rack or len(voices) == 1),
-        "Use one Simpler or 1–16 pads",
+        "Use one Simpler or 1–16 drum voices",
     )
     files = {}
     pitches = set()
+    names = set()
     for v in voices:
         if rack:
-            require(
-                v["note"] not in pitches and v["name"].strip(), "Use unique named pads"
-            )
+            key = (v["note"], v["name"].strip().casefold())
+            require(key[1] and key not in names, "Use unique layer names per pad")
+            names.add(key)
             pitches.add(v["note"])
         if v["path"] not in files:
             files[v["path"]] = source(v["path"])
@@ -87,12 +100,24 @@ def plan(voices, notes, rack):
                 "Use at most 128 MiB per kit",
             )
         f = files[v["path"]]
-        sample_props(v, f["frames"], f["rate"])
+        fields = sample_props(v, f["frames"], f["rate"])
         if v["mode"] == "slicing":
-            require("regions" in v, "Give slicing a region count")
-            pitches.update(range(36, 36 + v["regions"]))
+            require(
+                ("regions" in v) != ("slice_frames" in v),
+                "Give regions or slice_frames",
+            )
+            if "slice_frames" in v:
+                validate_frames(fields, v["slice_frames"])
+                require(
+                    v["slice_frames"][0] == fields["start_marker"],
+                    "First cut must be at the start marker",
+                )
+            count = v["regions"] if "regions" in v else len(v["slice_frames"])
+            pitches.update(range(36, 36 + count))
         else:
-            require("regions" not in v, "Regions need slicing mode")
+            require(
+                "regions" not in v and "slice_frames" not in v, "Cuts need slicing mode"
+            )
     if pitches:
         require(
             all(n["pitch"] in pitches for n in notes),
@@ -104,35 +129,88 @@ def plan(voices, notes, rack):
 def device_at(b, track, device):
     require(track >= 0 and device >= 0, "Use zero-based indices")
     obj = b.get(f"live_set tracks {track} devices {device}", DEVICE)
-    require(obj["class_name"] in (SIMPLER, RACK), "Choose a Simpler or Drum Rack")
+    require(
+        obj["class_name"] in (SIMPLER, *RACKS),
+        "Choose a Simpler or instrument or drum rack",
+    )
     return obj
 
 
 def chains(b, rack):
-    return b.get(ref(rack) + " chains", CHAIN)
+    return b.get(ref(rack) + " chains", chain_fields(rack))
 
 
-def resolve(b, device, pad):
-    if pad is None:
+def chain_fields(rack):
+    return CHAIN if rack["class_name"] == RACK else "name mute solo"
+
+
+def expand(b, devices, full=False):
+    """Read each rack level in batches. Never follow a caller-supplied ID."""
+    seen = set()
+    layer = devices
+    while racks := [d for d in layer if d["class_name"] in RACKS]:
+        ids = {d["$id"] for d in racks}
         require(
-            device["class_name"] == SIMPLER, "Specify the Drum Rack pad by MIDI note"
+            len(ids) == len(racks) and not seen.intersection(ids), "Ambiguous rack tree"
         )
-        return device, None
+        seen.update(ids)
+        b.populate([(r, "chains", ref(r) + " chains", chain_fields(r)) for r in racks])
+        parts = [ch for r in racks for ch in r["chains"]]
+        b.populate(
+            [
+                (ch, "devices", ref(ch) + " devices", DEVICE + " is_active")
+                for ch in parts
+            ]
+        )
+        layer = [d for ch in parts for d in ch["devices"]]
+        if full:
+            b.populate(
+                [
+                    (
+                        d,
+                        "parameters",
+                        ref(d) + " parameters",
+                        "name value automation_state",
+                    )
+                    for d in layer
+                ]
+            )
+        devices.extend(layer)
+
+
+def leaves(root, route=(), drum=None):
+    if root["class_name"] == SIMPLER:
+        yield root, drum, list(route)
+    for chain in root.get("chains", []):
+        step = dict(rack=root["name"], chain=chain["name"], chain_id=chain["$id"])
+        parent = drum
+        if root["class_name"] == RACK:
+            parent = {k: v for k, v in chain.items() if k != "devices"}
+            step["pad"] = parent["in_note"]
+        for child in chain["devices"]:
+            yield from leaves(child, (*route, step), parent)
+
+
+def targets(b, device, pad):
+    require(pad is None or 0 <= pad <= 127, "Invalid Drum Rack note")
+    root = device.copy()
+    expand(b, [root])
+    return [x for x in leaves(root) if pad is None or (x[1] and x[1]["in_note"] == pad)]
+
+
+def resolve(b, device, pad, device_id=None):
+    rows = targets(b, device, pad)
+    if device_id is not None:
+        rows = [x for x in rows if x[0]["$id"] == device_id]
     require(
-        device["class_name"] == RACK and 0 <= pad <= 127, "Invalid Drum Rack target"
+        len(rows) == 1,
+        "Sampler changed or ambiguous. Inspect sampler_info and select one device_id.",
     )
-    matches = [x for x in chains(b, device) if x["in_note"] == pad]
-    require(len(matches) == 1, "Choose a populated, unlayered pad")
-    ch = matches[0]
-    samplers = [
-        d for d in b.get(ref(ch) + " devices", DEVICE) if d["class_name"] == SIMPLER
-    ]
-    require(len(samplers) == 1, "Choose a chain with one direct Simpler")
-    return samplers[0], ch
+    return rows[0]
 
 
-def state(b, device, pad=None):
-    d, ch = resolve(b, device, pad)
+def state(b, device, pad=None, device_id=None):
+    d, ch, route = resolve(b, device, pad, device_id)
     p = ref(d)
     info, sample, params = b.read_many(
         [
@@ -152,30 +230,20 @@ def state(b, device, pad=None):
     # Live creates a new Sample object even when reloading identical bytes.
     sample.pop("$id", None)
     anchors = b.get(p + " sample warp_markers", "beat_time sample_time")
-    return dict(device=info, chain=ch, sample=sample, markers=anchors, params=params)
+    return dict(
+        device=info,
+        chain=ch,
+        sample=sample,
+        markers=anchors,
+        params=params,
+        route=route,
+    )
 
 
 def fingerprint_samples(b, tracks):
     """Batch sample and rack reads. A replacement changes Sample IDs even on rollback."""
     devices = [d for t in tracks for d in t["devices"]]
-    racks = [d for d in devices if d["class_name"] == RACK]
-    if racks:
-        b.populate([(rack, "chains", ref(rack) + " chains", CHAIN) for rack in racks])
-        pads = [c for r in racks for c in r["chains"]]
-        b.populate(
-            [
-                (ch, "devices", ref(ch) + " devices", DEVICE + " is_active")
-                for ch in pads
-            ]
-        )
-        inner = [d for ch in pads for d in ch["devices"]]
-        b.populate(
-            [
-                (d, "parameters", ref(d) + " parameters", "name value automation_state")
-                for d in inner
-            ]
-        )
-        devices += inner
+    expand(b, devices, full=True)
     voices = [d for d in devices if d["class_name"] == SIMPLER]
     if not voices:
         return
@@ -201,15 +269,28 @@ def tune(st, key):
     return rows[0]
 
 
-def describe(b, track, device, pad):
+def describe(b, track, device, pad, device_id=None):
     obj = device_at(b, track, device)
-    if obj["class_name"] == RACK and pad is None:
-        return dict(rack=obj, pads=chains(b, obj))
-    st = state(b, obj, pad)
+    if obj["class_name"] in RACKS and device_id is None:
+        rows = targets(b, obj, pad)
+        if pad is None or len(rows) != 1:
+            result = dict(
+                rack=obj,
+                targets=[
+                    dict(device_id=d["$id"], name=d["name"], route=r)
+                    for d, _, r in rows
+                ],
+            )
+            if obj["class_name"] == RACK:
+                result["pads"] = chains(b, obj)
+            return result
+        device_id = rows[0][0]["$id"]
+    st = state(b, obj, pad, device_id)
     v = st["device"]
     return dict(
         device_id=v["$id"],
         name=v["name"],
+        route=st["route"],
         pad=st["chain"],
         mode=next(k for k, n in live.PLAYBACK_MODES.items() if n == v["playback_mode"]),
         sample=st["sample"],
@@ -229,9 +310,66 @@ def check_tuning(st, options):
             )
 
 
+def slice_plan(before, after, style):
+    """Plan a reversible edit, never crossing adjacent cuts on a move."""
+    require(before and after and before[0] == after[0], "Preserve the first slice")
+    require(
+        len(before) == len(after) or style == 3,
+        "Only Manual mode can add or remove slices",
+    )
+    if len(before) != len(after):
+        return [("remove_slice", x) for x in before if x not in after] + [
+            ("insert_slice", x) for x in after if x not in before
+        ]
+    pairs = list(zip(before, after, strict=True))
+    return [("move_slice", x, y) for x, y in pairs if y < x] + [
+        ("move_slice", x, y) for x, y in reversed(pairs) if y > x
+    ]
+
+
+def validate_frames(sample, frames):
+    require(
+        1 <= len(frames) <= 64
+        and frames == sorted(set(frames))
+        and sample["start_marker"] <= frames[0]
+        and frames[-1] < sample["end_marker"],
+        "Use ordered unique frames within sample markers",
+    )
+
+
+def partial_map(before, steps, actual):
+    """Only reverse a known prefix of an interrupted batch."""
+    frames = list(before)
+    for op, frame, *dest in steps:
+        if op != "insert_slice":
+            frames.remove(frame)
+        if op != "remove_slice":
+            frames.append(dest[0] if dest else frame)
+        if sorted(frames) == actual:
+            return True
+    return False
+
+
+def validate_slices(st, opt):
+    sample = st["sample"]
+    require(
+        set(opt) == {"slice_frames", "expected_slices"},
+        "Give expected_slices and slice_frames alone",
+    )
+    before, after = opt["expected_slices"], opt["slice_frames"]
+    require(
+        st["device"]["playback_mode"] == 2 and sample["slices"] == before,
+        "Inspect the current slice map",
+    )
+    require(before != after, "Unchanged slice map")
+    for frames in (before, after):
+        validate_frames(sample, frames)
+    return slice_plan(before, after, sample["slicing_style"])
+
+
 def prepare(b, spec):
     obj = device_at(b, spec["track"], spec["device"])
-    st = state(b, obj, spec["pad"])
+    st = state(b, obj, spec["pad"], spec["device_id"])
     require(
         st["device"]["$id"] == spec["device_id"],
         "Sampler changed. Inspect sampler_info again.",
@@ -241,9 +379,26 @@ def prepare(b, spec):
         opt and ("choke" not in opt or st["chain"] is not None),
         "Specify a change. Choke groups require a pad.",
     )
+    if "choke" in opt:
+        owners = [
+            d
+            for d, chain, _ in targets(b, obj, spec["pad"])
+            if chain and chain["$id"] == st["chain"]["$id"]
+        ]
+        require(
+            len(owners) == 1, "Choke would affect several Simplers on this drum chain"
+        )
     check_tuning(st, opt)
     s = st["sample"]
     prior = source(s["file_path"])
+    if {"slice_frames", "expected_slices"}.intersection(opt):
+        return dict(
+            root=obj,
+            voice=st,
+            original=prior,
+            file=None,
+            steps=validate_slices(st, opt),
+        )
     f = source(opt["path"]) if "path" in opt else None
     if f:
         require(
@@ -302,8 +457,8 @@ def replace(b, d, path):
     raise RuntimeError("Live did not load the requested sample")
 
 
-def configure(b, root, pad, options, fields, mode):
-    st = state(b, root, pad)
+def configure(b, root, pad, options, fields, mode, device_id):
+    st = state(b, root, pad, device_id)
     p = ref(st["device"])
     s = st["sample"]
     check_tuning(st, options)
@@ -323,7 +478,7 @@ def configure(b, root, pad, options, fields, mode):
     if "choke" in options:
         commands.append(live.op_set(ref(st["chain"]), "choke_group", options["choke"]))
     write(b, commands)
-    actual = state(b, root, pad)
+    actual = state(b, root, pad, device_id)
     require(
         actual["device"]["playback_mode"] == mode
         and match(actual["sample"], fields)
@@ -338,10 +493,8 @@ def configure(b, root, pad, options, fields, mode):
 
 def create(b, tx):
     spec = tx["spec"]
-    root = {
-        "$id": tx["instrument"],
-        "class_name": RACK if spec["instrument"] == "Drum Rack" else SIMPLER,
-    }
+    root = device_at(b, spec["track"], 0)
+    require(root["$id"] == tx["instrument"], "Different instrument")
     tx["loaded"] = []
     for v in spec["voices"]:
         f = tx["before"]["files"][v["path"]]
@@ -358,7 +511,15 @@ def create(b, tx):
             )
             ch = ref(new[0])
             write(b, [live.op_set(ch, "in_note", pad)])
-            d = call(b, ch, "insert_device", "Simpler")
+            owner = ch
+            if v.get("nested"):
+                group = call(b, ch, "insert_device", "Instrument Rack")
+                call(b, ref(group), "insert_chain")
+                inner = b.get(ref(group) + " chains", "name")
+                require(len(inner) == 1, "Unexpected instrument rack layout")
+                owner = ref(inner[0])
+                write(b, [live.op_set(owner, "name", v["name"])])
+            d = call(b, owner, "insert_device", "Simpler")
         else:
             d = root
         replace(b, d, path)
@@ -369,16 +530,28 @@ def create(b, tx):
         write(b, commands)
         fields = sample_props(v, f["frames"], f["rate"])
         fields["warping"] = False
-        if v["mode"] == "slicing":
+        if "slice_frames" in v:
+            fields["slicing_style"] = 3
+        elif v["mode"] == "slicing":
             fields.update(slicing_style=2, slicing_region_count=v["regions"])
-        actual = configure(b, root, pad, v, fields, live.playback_mode(v["mode"]))
+        actual = configure(
+            b, root, pad, v, fields, live.playback_mode(v["mode"]), d["$id"]
+        )
         require(
             actual["sample"]["file_path"] == path
             and actual["device"]["$id"] == d["$id"]
             and actual["device"]["name"] == name,
             "Unexpected sample or device",
         )
-        if v["mode"] == "slicing":
+        if "slice_frames" in v:
+            steps = slice_plan(actual["sample"]["slices"], v["slice_frames"], 3)
+            write(b, [live.op_call(ref(d) + " sample", *step) for step in steps])
+            actual = state(b, root, pad, d["$id"])
+            require(
+                actual["sample"]["slices"] == v["slice_frames"],
+                "Manual slice map differs",
+            )
+        elif v["mode"] == "slicing":
             require(
                 len(actual["sample"]["slices"]) == v["regions"],
                 "Unexpected slice count",
@@ -398,7 +571,7 @@ def read_new(b, tx):
     if root["class_name"] == RACK:
         require(len(chains(b, root)) == len(spec["voices"]), "Rack changed")
     for v, expected in zip(spec["voices"], tx["loaded"], strict=True):
-        actual = state(b, root, v.get("note"))
+        actual = state(b, root, v.get("note"), expected["device"]["$id"])
         require(
             actual == expected
             and sha(Path(actual["sample"]["file_path"]))
@@ -411,7 +584,7 @@ def current(b, tx):
     spec = tx["spec"]
     obj = device_at(b, spec["track"], spec["device"])
     require(obj["$id"] == tx["before"]["root"]["$id"], "Different rack or Simpler")
-    st = state(b, obj, spec["pad"])
+    st = state(b, obj, spec["pad"], spec["device_id"])
     require(st["device"]["$id"] == spec["device_id"], "Different Simpler")
     return st
 
@@ -438,6 +611,19 @@ def edit(b, tx):
     opt = spec["patch"]
     st = old["voice"]
     require(current(b, tx) == st, "Sampler changed during audition")
+    if "steps" in old:
+        require(
+            sha(Path(old["original"]["path"])) == old["original"]["sha256"],
+            "Prior audio file changed",
+        )
+        tx["owned"] = spec["device_id"]
+        tx["file"] = st["sample"]["file_path"]
+        path = ref(st["device"]) + " sample"
+        write(b, [live.op_call(path, *step) for step in old["steps"]])
+        tx["result"] = current(b, tx)
+        wanted = dict(st, sample=dict(st["sample"], slices=opt["slice_frames"]))
+        require(tx["result"] == wanted, "Slice readback differs from request")
+        return
     f = old["file"]
     s = st["sample"]
     path = s["file_path"]
@@ -460,7 +646,9 @@ def edit(b, tx):
         if "mode" in opt
         else st["device"]["playback_mode"]
     )
-    tx["result"] = configure(b, old["root"], spec["pad"], opt, fields, mode)
+    tx["result"] = configure(
+        b, old["root"], spec["pad"], opt, fields, mode, spec["device_id"]
+    )
     require(
         tx["result"]["sample"]["file_path"] == path and tx["result"] != st,
         "Sample unchanged or unexpected path",
@@ -487,6 +675,20 @@ def restore(b, tx):
     path = now["sample"]["file_path"]
     src = old["original"]
     require(sha(Path(src["path"])) == src["sha256"], "Prior audio file changed")
+    if "steps" in old:
+        before = prev["sample"]
+        frames = now["sample"]["slices"]
+        require(
+            now == dict(prev, sample=dict(before, slices=frames))
+            and ("result" in tx or partial_map(before["slices"], old["steps"], frames)),
+            "Unexpected sampler change during slice edit",
+        )
+        steps = slice_plan(frames, before["slices"], before["slicing_style"])
+        write(
+            b, [live.op_call(ref(prev["device"]) + " sample", *step) for step in steps]
+        )
+        require(current(b, tx) == prev, "Slice restoration failed")
+        return
     if path != src["path"]:
         require(old["file"] and path == tx["file"], "Unexpected sample replacement")
         replace(b, prev["device"], src["path"])
@@ -500,5 +702,6 @@ def restore(b, tx):
         opt,
         fields_before(prev),
         prev["device"]["playback_mode"],
+        spec["device_id"],
     )
     require(restored == prev, "Check sampler restoration in the test copy")

@@ -87,14 +87,43 @@ Use `sample_info` and `hear_sample` first. Each creation tool adds one MIDI trac
 }
 ```
 
-- `try_drum_rack` supports 1–16 named pads on distinct MIDI notes 0–127. Use `one_shot` (default) or `classic`. Set `choke` to 0 for independent playback or 1–16 for a shared choke group. Every note must address a loaded pad.
+- `try_drum_rack` supports 1–16 named voices on MIDI notes 0–127. Repeat a note with distinct names to layer sounds on one pad. Add `"nested":true` to put a voice inside an Instrument Rack on that drum chain. Use `one_shot` (default) or `classic`. Set `choke` to 0 for independent playback or 1–16 for a shared choke group. Every note must address a loaded pad.
 - `try_simpler` takes the same outer arguments with a single `voice` in place of `pads`. Example voice for the notes above is `{"path":"C:/Samples/Loop.wav","mode":"slicing","regions":16}`. Slicing maps 2–64 equal regions from MIDI 36. For melodic playing use `classic` (default) or `one_shot` and omit `regions`.
 - Both tools import unwarped local media under the same format and size limits as audio clips below. Use optional `in_seconds` and exclusive `out_seconds` in the source file. Live reports inclusive frame markers. Set absolute `gain` from 0 to 1 (new voices default to 0.4), `semitones` from −48 to 48 and `cents` from −50 to 50.
 - For existing instruments use `sampler_info(track,device)` with zero-based indices. On a rack this lists chains. Add `pad=38` to inspect the pad and obtain its Simpler's `device_id`. Call `try_sampler_edit` with that ID, the same track, device and optional pad, plus session, bar, bars, intent and a `patch` such as `{"path":"C:/Samples/Rim.wav","out_seconds":0.098,"semitones":-4}`. Replacement uses the complete new file unless trimmed. Other edits retain unspecified bounds. Use `choke` only on pads. Changes affect every clip playing that instrument.
-- Target one loaded, single-sample Simpler directly on the track or in a single pad chain. Empty, layered and nested targets are unsupported. Replacement requires a simple unwarped, unsliced source. Existing slicing maps are protected against trimming and mode changes. Automated tuning controls are guarded. Use a new instrument for complex sources.
+- Target one loaded, single-sample Simpler directly on the track or inside Instrument Racks and Drum Racks. Replacement requires a simple unwarped, unsliced source. Existing slicing maps are protected against trimming and mode changes. Automated tuning controls are guarded. Empty devices and multisamples remain unsupported.
 - Hear A and B, then call `decision`. Reverting a new track removes the owned track. Reverting a pad edit checks the device and audio identity and restores the previous sample and controls. Imported files remain for Live history. Finish decisions before closing the Set. A reload can invalidate all object IDs. Stop on a stale ticket, reconcile the saved state and inspect fresh IDs before another audition.
 
-AMLL adapts the pad and sample operations from the two MIT projects linked below. All reads and writes use the same pinned CanArslanDev connection.
+### Select one layer
+
+> With AMLL on the verified remix, listen to bars 1–8 and inspect the Drum Rack. Find the Simpler layers of the snare. Try shortening only the noise layer. Compare two bars around the backbeat, check the other layers and revert if the groove loses weight.
+
+1. Use the track and **top-level device index** for every call. `sampler_info(track=12,device=0,pad=46)` returns `targets` for a layered pad. Omit the pad to explore a whole rack. Each target includes a Simpler `device_id`, its name and its route through rack and chain names and IDs. A pad filter refers to the innermost Drum Rack.
+2. Pass the chosen `device_id` back to `sampler_info` with the same indices to read its sample. Use that ID for `try_sampler_edit`. The bridge checks membership each time. Inspect again after moving devices or reloading the Set. The ID is valid only in the current Live session.
+3. A choke group belongs to the drum chain. AMLL rejects a choke edit if multiple Simplers share that chain. Inspecting a route does not reveal every rack zone or macro assignment. Judge the result in the full mix.
+
+For a new layered kit, these two entries can go in `pads` with MIDI notes on 46. Leave choke off so both attacks can sound together.
+
+```json
+[
+  {"note":46,"name":"Bamboo","path":"C:/Samples/Rim.wav","gain":0.53,"semitones":-11,"out_seconds":0.11},
+  {"note":46,"name":"Hiss","path":"C:/Samples/Air.wav","gain":0.61,"semitones":5,"out_seconds":0.082,"nested":true}
+]
+```
+
+### Edit an existing slice map
+
+Read `sample.slices` from `sampler_info` in Slicing mode. Supply both complete lists in the `try_sampler_edit` patch. Positions are integer **source frames**, independent of the Live output rate. Use the actual positions even if a generated cut is one frame away from an exact division.
+
+```json
+{"expected_slices":[0,11999,23999,35999],"slice_frames":[0,11999,26200,35999]}
+```
+
+This moves the third attack without retiming the MIDI. Preserve the first cut and keep 1–64 distinct frames in increasing order within the sample markers. Make slice changes separately from other controls. An outdated list fails before capture. AMLL checks the resulting list and slicing style and verifies the old list on rollback.
+
+Only Manual mode accepts changes in slice count. Adding or removing a cut shifts which slice later notes play, starting from MIDI 36. Review all affected phrases. To create a Manual map on a new Simpler, use `{"path":"C:/Samples/Loop.wav","mode":"slicing","slice_frames":[0,12000,24000,36000]}` as the voice. Begin at the start marker and omit `regions`.
+
+AMLL adapts the pad and sample operations from the two MIT projects linked below and uses the [Live Sample API](https://docs.cycling74.com/apiref/lom/sample/) for slice editing. All reads and writes use the same pinned CanArslanDev connection.
 
 ## Audio samples and Arrangement clips
 

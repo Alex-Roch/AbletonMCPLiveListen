@@ -1,5 +1,22 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Layered pad 46 and Simpler cuts
+
+Live 12.4 Suite on Windows, verified 12-track copy, 120 BPM in 4/4. I heard bars 1–8 (f0c63c64) before editing. The backbeat and small high replies needed room. I heard both four-second stereo previews of every bars 1–2 trial below. All eight pairs measured zero frames of lag at the correlation peak and no full-scale samples. Capture and last-audio-to-decision intervals are in seconds. The latter includes tool overhead.
+
+| Trial | Heard and decided | Confidence | Take A / B | Capture A / B | Change dB | Decision interval |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| Add a rim and nested air sound on MIDI 46 | The wooden pickup just before the chord gives the first bar spring. Keep for the next two tests | High | f4ca95de / 68a6f651 | 5.590 / 5.339 | +0.084 | 25.40 |
+| Replace only the Instrument Rack air layer with pitched Glass | Its ping competes with the melodic answer. Revert | High | 3240b276 / 9b10159e | 5.549 / 5.345 | +0.029 | 20.36 |
+| Shorten, retune and soften only the direct rim | The tick disappears under the high note and the pickup loses its pull. Revert | High | 3284d97f / 5af607ea | 5.598 / 5.491 | −0.082 | 18.51 |
+| Add four Region slices of a local percussion and tone sample | The soft lower answer steps down into the chord. Keep for comparison | High | 466fa682 / 21d49937 | 5.541 / 5.489 | +0.051 | 23.17 |
+| Move the third cut from frame 23,999 to 26,200 | Less definition, no clear benefit after two passes. Revert | Medium | af10ee9b / fcea43b4 | 5.314 / 5.475 | −0.007 | 26.24 |
+| Create a Manual map at 0, 12,000, 24,000 and 36,000 | The rounded answer follows the high one and leaves the tick distinct. Keep for comparison | High | 84b77a4e / 66378104 | 5.438 / 5.294 | +0.051 | 21.14 |
+| Remove the cut at 12,000 | Catchy earlier note, but the new thud crowds the bass. Revert | High | e296481f / 5ad3985a | 5.525 / 5.513 | +0.096 | 23.62 |
+| Insert a cut at 18,400 | The extra lower note drops out. The high reply hangs in the gap and the chord lands cleanly. Keep, then exercise rollback | High | 620c7840 / eeedd4b3 | 5.522 / 5.501 | −0.035 | 24.51 |
+
+An initial rack build failed before the B recording because the new rack's name was missing from the local object. Cleanup restored the starting fingerprint. Reading the actual rack fixed it. In the completed trials, each pad edit changed only its selected Simpler, and rollback restored both layers. Live returned the original Region and Manual maps exactly. A fresh installed Codex process refused an outdated map before applying the valid insertion. After each series I rolled back the temporary instrument. The original 12-track fingerprint and source Set checksum matched, with no pending tickets. The interrupted slice batch and deeper Instrument Rack → Drum Rack → Instrument Rack traversal were tested offline.
+
 ## Simpler and Drum Rack • Brush answers
 
 Live 12.4 Suite on Windows, 120 BPM in 4/4. I heard the eight-bar opening (15a34b1b) and both raw stereo previews for each bars 1–2 trial below. The goal was to answer the chords without masking the backbeat or the higher pitched pickups. Main resampling at 44.1 kHz produced four seconds per take. Every pair measured zero frames of lag at the correlation peak and zero full-scale samples. Times in seconds include separate A and B captures and the interval from last audio delivery to decision, including tool overhead.
