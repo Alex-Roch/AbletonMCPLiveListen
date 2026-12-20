@@ -256,6 +256,7 @@ def fingerprint_samples(b, tracks, maps=()):
             if d["sample"].get("warping") is True
         ]
     )
+    return [d["sample"].get("file_path") for d in loaded]
 
 
 def tune(st, key):

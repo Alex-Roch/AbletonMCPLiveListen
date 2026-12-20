@@ -4,15 +4,23 @@ from contextvars import ContextVar
 import functools
 import inspect
 import hashlib
+import os
+from collections import OrderedDict
 import json
 import time
+import uuid
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer
-from listening import require
+from listening import Range, require, subrange
 from bridge import check_copy
 
 reuse_enabled = ContextVar("reuse_enabled", default=False)
 TTL = 120
+CORE = frozenset(
+    "register_copy remix_status inspect_set project_recap new_destination clip_notes "
+    "listen hear try_mute try_clip_mute try_velocity_ramp try_edit_notes try_instrument "
+    "try_midi try_effect device_parameters parameter_scale try_parameter decision rollback".split()
+)
 
 
 def input_schema(value):
@@ -35,6 +43,8 @@ class CompactServer(MCPServer):
 
     async def list_tools(self):
         tools = await super().list_tools()
+        if os.getenv("AMLL_PROFILE") == "core":
+            tools = [tool for tool in tools if tool.name in CORE]
         return [
             t.model_copy(update={"input_schema": input_schema(t.input_schema)})
             for t in tools
@@ -115,6 +125,21 @@ def identity(b, bar, bars, pre, tail, state):
         b, "random_notes", False
     ):
         return None
+    # Visible media can change in place while the LOM path stays the same.
+    media = {}
+    for name in getattr(b, "media_paths", ()):
+        if not isinstance(name, str) or not name:
+            return None
+        if name in media:
+            continue
+        path = Path(name)
+        if not path.is_absolute() or path.drive.startswith("\\\\"):
+            return None
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        media[name] = (info.st_ino, info.st_size, info.st_mtime_ns)
     return (
         b.folder,
         b.expected,
@@ -125,14 +150,17 @@ def identity(b, bar, bars, pre, tail, state):
         bars,
         pre,
         tail,
-        state,
+        (state, media),
     )
 
 
 def evidence(take):
     folder = Path(take["directory"])
     hashes = []
-    for name in ("range.wav", "quality.json"):
+    files = ["range.wav", "quality.json"]
+    if take.get("report", {}).get("request", {}).get("tail"):
+        files.append("with-tail.wav")
+    for name in files:
         p = folder / name
         require(p.resolve() == p, "Linked evidence")
         with p.open("rb") as f:
@@ -146,6 +174,45 @@ def entry(key, take):
     return (key, time.monotonic(), take, evidence(take))
 
 
+def from_context(b, cached, key):
+    old, created, take, hashes = cached
+    if (
+        old[:5] != key[:5]
+        or old[-1] != key[-1]
+        or not 0 <= time.monotonic() - created < TTL
+    ):
+        return None
+    if evidence(take) != hashes:
+        return None
+    if old == key:
+        return dict(take, reused=True)
+    report = take.get("report", {})
+    if report.get("mode") != "Live":
+        return None
+    # A and B must start transport at the same beat for effects and instruments.
+    source = Range(**report["request"])
+    bar, bars, pre, tail = key[5:9]
+    span = Range(bar, bars, source.bpm, source.meter, pre, tail)
+    if (
+        span.first != source.first
+        or span.start < source.start
+        or span.end + tail > source.end + source.tail
+    ):
+        return None
+    last = getattr(b, "last_excerpt", None)
+    if last and last[0] == key and last[1] == created and evidence(last[2]) == last[3]:
+        return last[2]
+    needed = span.seconds(span.end - span.start + tail) * report["rate"] * 8
+    require(
+        b.audio_bytes() + needed * (2 if tail else 1) + 4096 <= 512 * 1024**2,
+        "Audio budget reached",
+    )
+    out = b.folder / uuid.uuid4().hex / "audio"
+    child = subrange(take, source, span, out)
+    b.last_excerpt = (key, created, child, evidence(child))
+    return child
+
+
 async def baseline(b, bar, bars, pre, tail, state=None):
     cached = getattr(b, "mix_cache", None)
     b.mix_cache = b.candidate = None
@@ -153,11 +220,12 @@ async def baseline(b, bar, bars, pre, tail, state=None):
         return await b.capture(bar, bars, pre, tail)
     state = state or b.fingerprint()
     key = identity(b, bar, bars, pre, tail, state)
-    if key and cached and cached[0] == key and 0 <= time.monotonic() - cached[1] < TTL:
+    if key and cached:
         try:
-            if evidence(cached[2]) == cached[3]:
+            hit = from_context(b, cached, key)
+            if hit:
                 b.mix_cache = cached
-                return dict(cached[2], reused=True)
+                return hit
         except (OSError, RuntimeError):
             pass
     take = await b.capture(bar, bars, pre, tail)
@@ -170,8 +238,11 @@ def offer(b, pair, state=None):
     if not reuse_enabled.get() or not getattr(b, "mix_cache", None):
         return
     key = b.mix_cache[0]
-    current = identity(b, *key[5:9], state or b.fingerprint())
-    if current and current[:-1] == key[:-1]:
+    req = pair["b"]["report"]["request"]
+    current = identity(
+        b, req["bar"], req["bars"], req["pre"], req["tail"], state or b.fingerprint()
+    )
+    if current and current[:5] == key[:5]:
         b.candidate = (pair["ticket"], entry(current, pair["b"]))
     else:
         b.mix_cache = None
@@ -294,9 +365,43 @@ def table(rows, columns, offset, limit):
     require(
         offset >= 0 and 1 <= limit <= 256, "Use a nonnegative offset and limit 1–256"
     )
+
+    # JSON numeric values stay exact. Avoid repeating .0 for every MIDI
+    # velocity, time, switch and parameter bound on a page.
+    def cell(value):
+        if type(value) is float and value.is_integer() and abs(value) < 2**53:
+            return int(value)
+        return value
+
     return dict(
         columns=columns,
         total=len(rows),
         offset=offset,
-        rows=[[r.get(k) for k in columns] for r in rows[offset : offset + limit]],
+        rows=[[cell(r.get(k)) for k in columns] for r in rows[offset : offset + limit]],
     )
+
+
+def page(b, scope, rows, columns, offset, limit, since):
+    """Always read Live first. Only the emitted text is incremental."""
+    full = table(rows, columns, offset, limit)
+    ids = tuple(
+        (r.get("$id"), r.get(columns[0])) for r in rows[offset : offset + limit]
+    )
+    key = (scope, tuple(columns), offset, limit, len(rows), ids)
+    pages = getattr(b, "pages", None)
+    if pages is None:
+        pages = b.pages = OrderedDict()
+    prev = pages.get(since)
+    if prev and prev[0] == key and prev[1] == full["rows"]:
+        pages.move_to_end(since)
+        return dict(revision=since, delta=True, rows=[])
+    revision = uuid.uuid4().hex[:16]
+    pages[revision] = (key, full["rows"])
+    while len(pages) > 16:
+        pages.popitem(last=False)
+    if prev and prev[0] == key:
+        changed = [
+            row for row, old in zip(full["rows"], prev[1], strict=True) if row != old
+        ]
+        return dict(revision=revision, delta=True, columns=columns, rows=changed)
+    return dict(revision=revision, delta=False, **full)

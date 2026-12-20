@@ -1,5 +1,37 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Reusing shorter passages and reading changed controls
+
+Live 12.4 Suite on Windows, 12-track verified study copy, 120 BPM in 4/4, stereo Main at 44.1 kHz. The baseline was commit `851db1c`. Both runs enabled reuse and performed the same operations. Each timing is one observation on this machine. No model reasoning or preview transfer is included in the handler timings.
+
+| Operation | Previous | Updated |
+| --- | ---: | ---: |
+| Listen to bars 1–8 | 18.021 s | 17.978 s |
+| Try removing the first bar's beat-four rim, compare bars 1–2 | 13.511 s | 7.923 s |
+| Roll back | 0.250 s | 0.271 s |
+| Total | 31.782 s | 26.172 s |
+
+I heard both pairs (previous a512ab48 / 6f00d023, updated 90dde372 / c8add6eb). In both, the crisp backbeat disappears just before the high reply and the second bar answers normally. The benchmark restored the original notes automatically. The shorter A matched all 176,400 stereo frames of the opening of 6aacd023 exactly. The fresh B aligned at zero lag, with no full-scale samples in either take. The previous independently recorded A and its context were slightly different performances. The saving comes from skipping one redundant capture. Uncached playback still runs in real time.
+
+**Independent installed check.** Through a fresh Codex connection I heard four bars (10e44d6b), then A and B for bars 2–3 with one bar of pre-roll (a86d60dd / a7f12b89). I tried moving the high reply to 19L using Utility Balance. The high reply and snare remained distinct in both versions. I could not reliably hear better separation, so I reverted with medium confidence. A matched every frame from seconds 2–6 of the context. B took 7.314 s to record. The pair had zero lag, −0.003 dB level difference and no full-scale samples. The trial took 8.845 s, with another 19.962 s from delivery to decision. The parameter page reported just Balance on the edit and on the inverse. All 12 Utility parameters, Set state and source checksum matched afterward.
+
+**Streaming retest.** For one-bar passages at bars 2, 4, 6 and 8 with no pre-roll, the MRecorder batch took 21.541 s including setup and recovery. The buffer check triggered fresh Live takes for bars 2 and 8. Four independent resampling passes took 13.977 s. The four final comparisons had zero lag, no full-scale samples and correlation from 0.9956 to 0.9998. Resampling stays the default. Windows briefly held some Live WAVs open. Validation succeeded after the existing readiness retry.
+
+### Token and CPU measurements
+
+Local `o200k_base` estimates for MCP text only. Revision IDs vary in token count. Full and brief pages below use the same 32 controls on track 8, device 0. Notes use the 16-note clip on track 5. Full page values agreed with the previous version. Reading the controls took one Live request instead of three.
+
+| Measurement | Previous | Updated |
+| --- | ---: | ---: |
+| First parameter page | 872 | 708 full, 505 brief, 79 filtered to Transpose |
+| Repeat with no changes | 872 | 26 |
+| First note page | 589 | 443 |
+| Repeat with no changes | 589 | 23 |
+| Six inspection replies from the prior benchmark | 2,762 | 2,453 |
+| Tool schemas and instructions | 7,776 | 7,849 full, 2,886 optional core |
+
+The extra full-catalog tokens describe new arguments. Clients can load only a subset of schemas, so discovery size is not a bill estimate. The offline test used 32 tracks, three rack levels and 32,768 notes. Computing both state hashes took a median of 365.3 ms before and 182.4 ms after over five iterations each. Both hashes matched. This covers local data processing only. Live socket and audio timings are separate.
+
 ## Efficiency pass on the 12-track study
 
 Windows, Live 12.4 Suite, 120 BPM, 4/4. Compared the previous release (`76cf9d3`) with the new installation. Two alternating pairs of fresh processes ran `benchmark.py --test-copy … --reuse` against the same verified Set. Each run muted the same rim note twice, reused A on the second pass, captured 12 seconds of music in real time and verified both inverses. A Windows recording lock triggered the existing post-stop file readiness check. The recordings passed validation.
@@ -29,7 +61,7 @@ These are estimates from a local `o200k_base` tokenizer, excluding audio, client
 
 The updated installation exposed all 46 tools. Combined status and overview agreed with a separate inspection. In bars 3–4 I tried continuing the opening percussion with four compact MIDI rows. The paired preview contained exactly the same audio bytes as separate requests, A then B (0aa3550c / ddf2f8ae, capture 7.365 / 7.348 s with pre-roll, lag 0 frames, +0.021 dB, zero full-scale samples). The ticks filled the gap after the snare, but the high reply had more room without them. Revert, medium confidence. The saved source checksum, visible Set fingerprint, track and note readbacks matched afterward.
 
-### Next performance targets
+### Targets identified before the shorter-passage update
 
 1. Real-time playback accounted for 12 of about 21 handler seconds. Keep previews short around the change and reuse only verified A takes. Measure the existing MRecorder path on a larger Set before changing capture defaults.
 2. The parameter page still consumed 872 tokens. Use `query` and small pages when the control is known. Consider returning only changed rows on repeat inspections, with full reads available after uncertainty.

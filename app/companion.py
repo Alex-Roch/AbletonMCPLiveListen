@@ -140,7 +140,7 @@ app = efficient.CompactServer(
         "If protected, register_copy only for an explicit original and duplicate, else new_destination then Live Save As to save_as. Recheck status. "
         "Resume via project_recap. Prefer direct tools and favorites. MIDI rows=[pitch,start_time,duration,velocity]. "
         "Listen to 8 bars first, then 1–2 for tweaks or 4 for phrases. reuse=true only for exclusive stable work without outside changes. "
-        "Hear A/B via hear(session,ticket=...) before decision. Revert ambiguous edits. Report measurements only without audio. Save only the verified copy."
+        "Use brief parameter pages and repeat reads with since=revision. Hear A/B via hear(session,ticket=...) before decision. Revert ambiguous edits. Report measurements only without audio. Save only the verified copy."
     ),
 )
 
@@ -318,20 +318,29 @@ async def study(session: str) -> dict:
 
 @app.tool()
 async def clip_notes(
-    track: int, clip: int = 0, offset: int = 0, limit: int = 64, detail: bool = False
+    track: int,
+    clip: int = 0,
+    offset: int = 0,
+    limit: int = 64,
+    detail: bool = False,
+    since: str | None = None,
 ) -> dict:
-    """Paged notes with IDs. detail=true returns the entire clip and all note fields."""
+    """Paged notes with IDs. since=revision returns changed rows or a full page on reset. detail=true gives all notes."""
     async with lock:
-        info = live().notes(track, clip)
+        b = live()
+        info = b.notes(track, clip)
         if detail:
             return info
         return dict(
             name=info["clip"]["name"],
-            **efficient.table(
+            **efficient.page(
+                b,
+                ("notes", track, clip, info["clip"].get("$id")),
                 info["notes"],
                 "note_id pitch start_time duration velocity mute probability velocity_deviation release_velocity".split(),
                 offset,
                 limit,
+                since,
             ),
         )
 
@@ -867,10 +876,13 @@ async def device_parameters(
     offset: int = 0,
     limit: int = 32,
     detail: bool = False,
+    since: str | None = None,
+    brief: bool = False,
 ) -> dict:
-    """Filter by name with query, page via offset. detail=true returns all parameters. Use raw values for try_parameter, saved units from automation_targets for envelopes."""
+    """Filter with query. brief=true for compact rows. since=revision returns changes or a full page on reset. detail=true for all. Use raw values for try_parameter."""
     async with lock:
-        info = edits.parameters(live(), track, device)
+        b = live()
+        info = edits.parameters(b, track, device)
         for p in info["parameters"]:
             p["can_try"] = bool(
                 p["is_enabled"] and p["automation_state"] == 0 and p["max"] > p["min"]
@@ -884,16 +896,22 @@ async def device_parameters(
         rows = [
             p for p in info["parameters"] if query.casefold() in p["name"].casefold()
         ]
-        return dict(
-            device=info["device"]["name"],
-            hint=info.get("hint"),
-            **efficient.table(
-                rows,
-                "index name value min max $display automation_state can_try is_quantized".split(),
-                offset,
-                limit,
-            ),
+        page = efficient.page(
+            b,
+            ("params", track, device, info["device"]["$id"], query.casefold()),
+            rows,
+            (
+                "index name value $display can_try"
+                if brief
+                else "index name value min max $display automation_state can_try is_quantized"
+            ).split(),
+            offset,
+            limit,
+            since,
         )
+        if not page["delta"]:
+            page["hint"] = info.get("hint")
+        return dict(device=info["device"]["name"], **page)
 
 
 @app.tool()

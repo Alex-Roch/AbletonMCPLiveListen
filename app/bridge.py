@@ -348,7 +348,13 @@ class Bridge:
         ]
         from samplers import fingerprint_samples
 
-        fingerprint_samples(self, state["tracks"], maps)
+        self.media_paths = fingerprint_samples(self, state["tracks"], maps)
+        self.media_paths.extend(
+            c["source"].get("file_path")
+            for t in state["tracks"]
+            for c in t["clips"]
+            if "source" in c
+        )
         self.random_notes = any(
             n.get("probability", 1) != 1 or n.get("velocity_deviation", 0) != 0
             for t in state["tracks"]
@@ -357,16 +363,19 @@ class Bridge:
         )
         # The cache key must include the mute. The independent guard omits
         # just that target, so it can detect other changes during the trial.
-        full = digest(stable(state)) if include_full else None
+        state = stable(state)
+        full = digest(state) if include_full else None
         if target:
             for t in state["tracks"]:
                 for c in t["clips"]:
                     if target == (c["$id"], None):
                         c.pop("muted", None)
+                    if target[0] != c["$id"] or target[1] is None:
+                        continue
                     for n in c.get("notes", []):
-                        if target == (c["$id"], n.get("note_id")):
+                        if target[1] == n.get("note_id"):
                             n.pop("mute", None)
-        stamp = digest(stable(state))
+        stamp = digest(state)
         return (stamp, full) if include_full else stamp
 
     def notes(self, track, clip, whole=False):
@@ -522,6 +531,13 @@ class Bridge:
         else:
             yield from self.expected.parent.rglob("*")
 
+    def audio_bytes(self):
+        return sum(
+            p.stat().st_size
+            for p in self.budget_files()
+            if p.suffix.lower() in (".wav", ".aif", ".aiff", ".flac") and p.is_file()
+        )
+
     async def capture(self, bar, bars, pre=1, tail=0, *, restore_view=None):
         before = self.state()
         if restore_view is not None:
@@ -539,13 +555,7 @@ class Bridge:
             tail,
         )
         require(
-            sum(
-                p.stat().st_size
-                for p in self.budget_files()
-                if p.is_file()
-                and p.suffix.lower() in (".wav", ".aif", ".aiff", ".flac")
-            )
-            + (span.seconds(span.length) + 4) * 192000 * 8 * 5
+            self.audio_bytes() + (span.seconds(span.length) + 4) * 192000 * 8 * 5
             <= 512 * 1024**2,
             "Audio budget reached. Archive this run before continuing.",
         )

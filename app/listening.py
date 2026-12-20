@@ -161,6 +161,45 @@ def excerpt(raw, span, out, clip_start, elapsed, mode, *, verified=None):
     return report
 
 
+def subrange(take, source, span, out):
+    """Copy exact float frames from a verified context. Retain the actual capture metadata."""
+    report = take["report"]
+    parent = Path(take["directory"])
+    rate = report["rate"]
+    first, last, end = [
+        round(span.seconds(beat - span.first) * rate)
+        for beat in (span.start, span.end, span.end + span.tail)
+    ]
+    origin = report["requested_frames"][0]
+    path = parent / ("with-tail.wav" if source.tail else "range.wav")
+    require(first >= origin and last > first and end >= last, "Invalid cached interval")
+    samples, sr = sf.read(
+        path, start=first - origin, frames=end - first, always_2d=True
+    )
+    require(sr == rate and samples.shape == (end - first, 2), "Incomplete cached audio")
+    requested = samples[: last - first]
+    quality = stats(requested)
+    require(
+        not quality["silent"] and np.isfinite(samples).all(), "Invalid cached audio"
+    )
+    derived = dict(
+        report,
+        request=asdict(span),
+        requested_beats=[span.start, span.end],
+        requested_frames=[first, last],
+        requested=quality,
+        context_take=parent.parent.name,
+        context_seconds=report["capture_seconds"],
+        capture_seconds=0,
+    )
+    out.mkdir(parents=True, exist_ok=False)
+    sf.write(out / "range.wav", requested, rate, subtype="FLOAT")
+    if span.tail:
+        sf.write(out / "with-tail.wav", samples, rate, subtype="FLOAT")
+    save(out / "quality.json", derived)
+    return dict(directory=str(out), report=derived, reused=True)
+
+
 def compare(a, b, matched=False):
     from scipy.signal import correlate, correlation_lags
 

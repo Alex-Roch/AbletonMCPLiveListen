@@ -57,9 +57,16 @@ def at(rows, index):
 
 
 def parameters(b, track, device):
-    t = at(b.get("live_set tracks", "name"), track)
-    d = at(b.get(ref(t) + " devices", "name class_name class_display_name"), device)
-    rows = b.get(ref(d) + " parameters", PARAMS)
+    require(track >= 0 and device >= 0, "Use nonnegative track and device indices")
+    owner = f"live_set tracks {track}"
+    path = f"{owner} devices {device}"
+    t, d, rows = b.read_many(
+        [
+            (owner, "name"),
+            (path, "name class_name class_display_name"),
+            (path + " parameters", PARAMS),
+        ]
+    )
     return dict(
         track=t, device=d, parameters=[dict(index=i, **p) for i, p in enumerate(rows)]
     )

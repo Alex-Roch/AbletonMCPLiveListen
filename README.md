@@ -37,9 +37,18 @@ Use absolute paths in the tool call. Registration checks the open Set, distinct 
 - `inspect_set()` returns track indices, clip counts, beat spans, devices and outputs. For a single track request `track=5`. `clip_notes` and `device_parameters` return paged rows in the listed column order. Use `offset`, `limit` and a parameter name `query`. Request `detail=true` for the former full responses, including IDs. This also works on listens and trials. Full evidence stays on disk.
 - `project_recap(session,limit=5)` summarizes prior decisions, including capture times and the interval from audio delivery to decision. This interval includes tool overhead. Supply `brief` to persist up to 800 characters of musical direction, constraints and next steps. History is shared by the reservation's versions. Verify current state before acting on it.
 - `listen` returns a take ID. A completed audition returns `a.take` and `b.take`. Use `hear(session,take,offset=0,blocks=2)` for up to eight seconds in one call. Each of up to four blocks carries at most four seconds. Check that all blocks actually arrive. Use one block at a time if necessary.
-- For a continuous, hands-off pass, set `reuse=true` on each listen and direct trial. One exact range is cached for at most 120 seconds on one connection. The key checks open Set identity, saved file timestamp and size, range, pre-roll, tail and visible state. The bridge verifies hashes of the listening file and report. A keep can promote B. A verified revert can reuse A. B is always freshly captured. Only skip hearing A again if that exact take is still in context.
+- For a continuous, hands-off pass, set `reuse=true` on each listen and direct trial. AMLL can reuse a baseline for up to 120 seconds on one connection. It checks the Set, save timestamp and size, visible state, local sample file metadata and hashes of the listening files and report. Keeping an edit can promote B. A verified revert can reuse A. B is always freshly captured.
+- A shorter A can come from the previous Live capture when the requested audio and tail are covered and both passes start playback on the same beat. For example, listen to bars 1–8 and then try an edit on bars 2–3 with one bar of pre-roll. Both play from bar 1. A trial starting at bar 5 with one bar of pre-roll needs a new take. The bridge copies exact stereo frames. The response shows the original `capture_beats`, requested `beats`, `reused=true` and zero new capture time for A. The full report records `context_take`. Only skip hearing A again if you have already heard that exact interval in context.
 - Reuse defaults off. Calling `remix_status` clears the cache. Refresh after any human input, reload, patch change, sample replacement or uncertainty. The bridge cannot detect every nested control, free-running device, external signal, plug-in edit or envelope. Visible MIDI chance, velocity deviation and overridden automation disable reuse. A checked fingerprint still guards each edit.
 - Start with eight bars, one or two for a detail, four for a phrase or transition and longer for a section review. Batch a new instrument or preset and its MIDI in the same trial. No new screenshots are needed for ordinary direct edits.
+
+### Smaller responses and tool lists
+
+Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, display string and availability. Add `query="Transpose"` for a known control. Omit `brief` for bounds, quantization and automation state. Paged numbers omit redundant decimal zeros. No fractional values are rounded.
+
+Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
+
+The full 46-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 20 tools covering copy protection, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for samples, plug-ins, presets, automation, MPE and streaming. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 
@@ -62,6 +71,8 @@ $session = Read-Host 'Verified study session ID'
 ```
 
 Omit `--reuse` for fresh A on both trials. Totals cover the eight timed MCP handlers, excluding process startup, fixture assertions, audio transfer and reasoning. Calls count Python-to-Live requests. UTF-8 bytes measure the MCP text field only. See [measured results](LISTENING.md). No remote telemetry.
+
+With the same variables and the same disposable Study copy, run `& $python "$root\app\benchmark_context.py" --test-copy $session` to time eight bars of context, a two-bar mute and rollback. It checks exact equality of the cached samples, confirms a new B recording and verifies the Set and notes afterward. Run `& $python "$root\app\benchmark_dense.py"` for a separate offline CPU test with 32,768 notes and nested racks. The latter never connects to Live.
 
 ### Optional MRecorder batches
 
