@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 
 import anyio
+import audio_clips
 import note_edits
 import plugins
 import efficient
@@ -85,6 +86,11 @@ def phrase(notes, length):
 def prepare(b, spec, span):
     kind = spec["kind"]
     rows = b.get("live_set tracks", "name has_midi_input has_audio_output")
+    if kind == "audio":
+        spec["track"] = len(rows)
+        return dict(tracks=[r["$id"] for r in rows], **audio_clips.plan(spec, span))
+    if kind == "audio_edit":
+        return audio_clips.edit_plan(b, spec, span)
     if kind in ("instrument", "midi"):
         require(0 < len(spec["name"].strip()) <= 64, "Give the phrase a short name")
         phrase(spec["notes"], span.measure * span.bars)
@@ -172,9 +178,15 @@ def apply(b, tx):
         tx["owned"] = p["$id"]
         return
     with upstream.playhead_put_back(), upstream.arms_put_back():
-        if kind == "instrument":
+        if kind == "audio_edit":
+            return audio_clips.change(b, tx)
+        if kind in ("instrument", "audio"):
             steps = [
-                upstream.op_call("live_set", "create_midi_track", -1),
+                upstream.op_call(
+                    "live_set",
+                    "create_audio_track" if kind == "audio" else "create_midi_track",
+                    -1,
+                ),
                 dict(
                     type="lom_get",
                     params=dict(path="live_set tracks", properties=["name"]),
@@ -186,7 +198,7 @@ def apply(b, tx):
             require(
                 len(results) == 2
                 and all(row["status"] == "success" for row in results),
-                "New MIDI track could not be verified",
+                "New track could not be verified",
             )
             rows = results[1]["result"]["items"]
             require(
@@ -199,6 +211,8 @@ def apply(b, tx):
             tx["owned"] = t["$id"]
             set_value(b, ref(t), spec["name"], "name")
             set_value(b, ref(t) + " mixer_device volume", 0.62)
+            if kind == "audio":
+                return audio_clips.arrange(b, tx, t)
             if "plugin" in spec or "preset" in spec:
                 return
             tx["instrument"] = upstream.insert_devices(ref(t), [[spec["instrument"]]])[
@@ -229,6 +243,8 @@ def write_phrase(b, tx, t):
 def readback(b, tx):
     spec = tx["spec"]
     i, kind = spec["track"], spec["kind"]
+    if kind == "audio_edit":
+        return audio_clips.edit_readback(b, tx)
     if kind == "notes":
         current = note_edits.read(b, tx)
         require(note_edits.equivalent(current, tx["planned"]), "MIDI readback changed")
@@ -236,9 +252,15 @@ def readback(b, tx):
     t = at(b.get("live_set tracks", "name"), i)
     require(
         t["$id"]
-        == (tx["owned"] if kind == "instrument" else tx["before"]["track"]["$id"]),
+        == (
+            tx["owned"]
+            if kind in ("instrument", "audio")
+            else tx["before"]["track"]["$id"]
+        ),
         "Track changed",
     )
+    if kind == "audio":
+        return audio_clips.sequence_readback(b, tx, t)
     if kind == "parameter":
         info = parameters(b, i, spec["device"])
         p = at(info["parameters"], spec["parameter"])
@@ -334,7 +356,9 @@ def restore(b, tx):
         set_value(b, ref(p), p["value"])
     else:
         with upstream.playhead_put_back(), upstream.arms_put_back():
-            if kind == "instrument":
+            if kind == "audio_edit":
+                audio_clips.change(b, tx, inverse=True)
+            elif kind in ("instrument", "audio"):
                 rows = b.get("live_set tracks", "name")
                 require(
                     [t["$id"] for t in rows] == old["tracks"] + [tx["owned"]],
@@ -347,6 +371,16 @@ def restore(b, tx):
                     ),
                     "New Session material found",
                 )
+                if kind == "audio":
+                    require(
+                        not b.get(ref(rows[-1]) + " devices", "name")
+                        and [
+                            c["$id"]
+                            for c in b.get(ref(rows[-1]) + " arrangement_clips", "name")
+                        ]
+                        == tx.get("audio_ids", []),
+                        "New material on the audio track. Inspect before removal.",
+                    )
                 call(b, "live_set", "delete_track", spec["track"])
             elif kind == "midi":
                 call(
@@ -386,7 +420,7 @@ def resolve(b, tx, choice):
     # selection restoration failed. Never issue another delete in this case.
     if (
         choice != "keep"
-        and tx["spec"]["kind"] == "instrument"
+        and tx["spec"]["kind"] in ("instrument", "audio")
         and str(b.expected) == tx["set"]
         and b.song()["$id"] == tx["song"]
         and [t["$id"] for t in b.get("live_set tracks", "name")]
@@ -582,6 +616,8 @@ async def finish_pair(b, tx, ticket, a, bar, bars, intent):
         pair["automation"] = {
             k: tx[k] for k in ("recorded", "write_seconds", "playback")
         }
+    if spec["kind"] in ("audio", "audio_edit"):
+        pair["audio_track"] = spec["track"]
     efficient.offer(b, pair, tx["state"])
     save(b.folder / (ticket + "-pair.json"), pair)
     return pair

@@ -1,5 +1,25 @@
 # Glass Steps • listening log
 
+## Sample sequencing and clip edits • Glass pickups
+
+Live 12.4 Suite on Windows, 120 BPM in 4/4. The eight-bar baseline (04cf78a8) had a crisp backbeat, syncopated low part and a high answer. I heard the mono Glass sample in isolation, then both raw stereo previews of every bars 1–2 comparison. The intent was a short pickup in the space before beat two. Every pair had a zero-frame correlation peak and zero full-scale samples. Times are seconds. The decision interval starts at last audio delivery and includes tool overhead. All decisions were high confidence.
+
+| Edit | Heard and decided | A / B take prefixes | A / B capture | Change dB | Decision interval |
+| --- | --- | --- | --- | ---: | ---: |
+| Two trimmed Glass clips in Tones, +12 and +11 | Small descending pings leave the snare distinct. Keep for further tests | 2163ad9f / 35b458f0 | 5.41 / 5.25 | +0.047 | 19.93 |
+| Shorten first clip by 0.025 beats at the head and 0.25 at the tail | Abrupt ending breaks the pair. Revert | df8fffd2 / d80362d7 | 5.42 / 5.42 | +0.012 | 19.91 |
+| First clip to +13 semitones, −8 cents | Unresolved rub against the opening chord. Revert | dbd3e290 / 581e5e2f | 5.38 / 5.45 | +0.070 | 23.40 |
+| First clip to Complex Pro | Rounder attack loses the match with the second note. Revert | ec9ae69a / a1bed432 | 5.44 / 5.38 | +0.122 | 17.81 |
+| Two unwarped rising Rim hits at +7 and +12 | Accurately placed but obscures the first high answer. Revert | 55fd6ac0 / 5f3477ac | 5.28 / 5.35 | +0.162 | 21.97 |
+| Mono pickup then a stereo mix chop in Beats at −5 | Extra kick and hat spill into the snare. Revert | 90600062 / 05d5492a | 5.51 / 5.42 | +0.066 | 31.03 |
+| Recreate the two Tones pickups | The descending step links the chord change cleanly. Keep in demo copy | 67384b48 / 396f8b94 | 5.59 / 5.31 | +0.032 | 19.48 |
+
+The first sequence returned to its original fingerprint after each experimental edit. Rolling back that kept sequence also restored the ten-track baseline. A fresh Codex process rejected overlapping regions, then created and auditioned the mixed-source version. The next process reverted it and verified transport, track overview and source hash.
+
+During development, the first attempts stopped on an omitted upstream errors field and a shadow marker whose extrapolated slope differed from the actual warp anchors. Both failures removed the added track. The final reader checks the real anchors for linear fit. A short one-shot had no movable end anchor. Live refused a dictionary as a new marker. Arbitrary warp-marker drawing remains unsupported.
+
+The saved demo XML confirmed two editable AudioClips at beats 0.75–1.25 and 4.75–5.25, Tones mode, pitches +12/+11, and the same project-local sample. The final eight bars (15a34b1b, 17.33 s capture) retained the opening pair and left the later phrases open. The peak remained 0.382.
+
 ## Post-Main-device capture • MRecorder
 
 Windows, Live 12.4 Suite, verified ten-track Study copy, 120 BPM in 4/4. MRecorder 17.07 VST3 wrote 44.1 kHz stereo float WAVs. Live resampled to 24-bit PCM. ReaStream was absent from this machine. All times below include setup and cleanup, excluding Python startup, audio delivery and model response.

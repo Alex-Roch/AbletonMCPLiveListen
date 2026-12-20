@@ -168,7 +168,15 @@ def compact(result):
     return {
         **{
             k: result[k]
-            for k in ("ticket", "bar", "bars", "next_step", "base", "version")
+            for k in (
+                "ticket",
+                "bar",
+                "bars",
+                "next_step",
+                "base",
+                "version",
+                "audio_track",
+            )
             if k in result
         },
         "a": take_summary(result["a"]),

@@ -62,6 +62,36 @@ The optional path needs the tested MRecorder 17.07 VST3 at its default Windows l
 
 For the disposable Study fixture use the PowerShell variables above and run `& $python (Join-Path $root 'app\benchmark_tap.py') $session`. Add `--bars 2 4 6 8 --pre 1` to test pre-roll. It times independent passes, verifies state, then reports stereo cross-correlation lag and unshifted sample errors. Independent performances can differ. See [the simultaneous signal check and benchmark](LISTENING.md).
 
+## Audio samples and Arrangement clips
+
+> Check the open verified remix copy and listen to bars 1–2. Preview my sample at C:\Samples\Glass.wav. Use try_audio_sequence to play two short pickups before the first backbeat of each bar, an octave up then eleven semitones up. Use Tones and keep the source editable. Hear A and B, decide, and verify the result. Revert if the pickups crowd the lead.
+
+1. Use `sample_info(path)` for duration in seconds, channels, rate, frames and SHA-256. Use `hear_sample(path,offset=0)` for up to four seconds of native preview. Mono is duplicated to stereo for delivery. Choose an absolute local WAV, AIFF or FLAC path, mono or stereo at 8–192 kHz. The bridge copies the complete file into the project under `Samples\Imported\Glass Steps` before Live analyzes it. Original audio and analysis sidecars stay intact.
+2. Call `try_audio_sequence` on a verified copy. The example below assumes a two-second pitched source, 4/4 and 120 BPM. Replace the session and both paths. One call adds one audio track with separately editable, non-looping Arrangement clips. The initial track fader is 0.62 in Live units. The tool checks the occupied time of every region before loading it.
+
+```json
+{
+  "session": "verified-session-id",
+  "bar": 1, "bars": 2, "name": "Glass pickups",
+  "intent": "Lead into the first backbeat in each bar",
+  "regions": [
+    {"path": "C:/Samples/Glass.wav", "at": 0.75, "in_seconds": 0.008, "out_seconds": 0.308, "warp": "tones", "beats": 0.5, "semitones": 12, "gain": 0.51},
+    {"path": "C:/Samples/Glass.wav", "at": 4.75, "in_seconds": 0.008, "out_seconds": 0.308, "warp": "tones", "beats": 0.5, "semitones": 11, "gain": 0.51}
+  ]
+}
+```
+
+3. Use `hear` on both take IDs, then `decision`. To refine a kept clip, inspect `audio_clip(track,clip)` with zero-based indices. Pass its current `clip.$id` as `clip_id` to `try_audio_edit` with the session, track, clip, bar, bars, intent and a patch such as `{"trim_end":0.25}`. Cover the whole clip. Review the new pair before another change. Use `rollback` in reverse order in the same open Set.
+
+### Timing and scope
+
+- `at` is in quarter notes relative to the start of the audition. Source in/out times are seconds from the original file. Defaults use the whole file. Use 1–32 non-overlapping regions in one audition. Keep tempo and meter fixed.
+- Without `warp`, pitch changes speed and duration together. With `warp`, optional `beats` fits the selected source interval to a target length in quarter notes. Omit `beats` to keep its elapsed duration. Choose `beats`, `tones`, `texture`, `re_pitch`, `complex` or `complex_pro`. Re-Pitch derives pitch from speed. Live sometimes provides no movable end anchor on short samples. Unsupported fits stop and roll back. The bridge only fits linear maps on newly imported audio.
+- Pitch uses absolute `semitones` (−48 to 48) and `cents` (−50 to 49). Clip `gain` is normalized from 0 to 1, about 0.4 for unity. Existing audio accepts gain changes. Warped clips also accept mode and pitch changes. For non-looping warped clips with matching bounds, `trim_start` and `trim_end` remove quarter notes from the source region while keeping the timeline start fixed. Existing warp anchors are checked on readback. To change the speed of existing unwarped audio or build a different time map, audition a new sequence from the file.
+- Supply up to 128 MiB of unique media per sequence. The imported media folder has a separate 512 MiB limit. Identical imports reuse verified copies. Undo and sibling Sets may still reference media after rollback, so use Live’s file manager to review unused files. The bridge removes only the owned track or restores the edited clip’s properties. Do not change fades, clip envelopes or other state during an audition.
+
+Audio controls adapt the property handling in [wstierhout v2.0.1](https://github.com/wstierhout/ableton-live-mcp/tree/530e8e64dce3cd8acc164574601bc8cd6948c713) under its [MIT notice](WSTIERHOUT-LICENSE.txt). The pinned CanArslanDev connection, direct Arrangement API and warp fitting remain the only Live control path. No second Remote Script, port or dependencies are required.
+
 ## Auditioning instrument presets
 
 1. Run `preset_search(query="Slide Pluck",source="live")` for Live Sounds or `preset_search(query="Droplet Vibes",source="serum")`. Narrow broad searches. Live searches the first 100 browser matches for .adg and .adv sounds. Serum searches .SerumPreset paths under Documents/Xfer/Serum 2 Presets/Presets. An optional exact tag filter reads local headers. Tags alone cannot confirm MPE response.

@@ -40,6 +40,7 @@ import plugins
 import presets
 import efficient
 import tap
+import audio_clips
 import versions
 import expression
 from pydantic import BaseModel, ConfigDict, Field
@@ -137,6 +138,7 @@ app = MCPServer(
         "Reuse a verified session. If protected and the user explicitly identifies an open Explorer duplicate and its original, call register_copy. Otherwise call new_destination and use Live File > Save Live Set As to its exact save_as path. "
         "Check remix_status again. Do not use study on an existing song. "
         "Use project_recap to resume. Request detail=true only when needed. Listen in context with listen and hear(take,blocks). Start with 8 bars, 1–2 for tweaks, 4 for phrases or transitions. "
+        "Use sample_info and hear_sample for local audio, try_audio_sequence for new Arrangement regions and audio_clip before try_audio_edit. "
         "Set reuse=true only during uninterrupted exclusive work without external edits, changing samples or unstable patches. Otherwise refresh. Reuse an already heard take in context. "
         "Prefer direct tools and favorites. Group dependent edits. Use GUI only for gaps. Restore original knob values after Configure. "
         "For pitch/MPE and existing envelopes save the copy, read targets, stage, open version and compare. Keep there or reopen baseline to revert. "
@@ -498,6 +500,83 @@ async def try_edit_notes(
         track=track,
         clip=clip,
         changes=[p.model_dump(exclude_none=True) for p in changes],
+    )
+
+
+@app.tool()
+async def sample_info(path: str) -> dict:
+    """Check an absolute local WAV, AIFF or FLAC path, duration, frames and channels before sequencing."""
+    return audio_clips.source(path)
+
+
+@app.tool(structured_output=False)
+async def hear_sample(path: str, offset: float = 0) -> list[AudioContent]:
+    """Hear up to four seconds of a local sample from offset seconds. Judge edits in the mix with hear."""
+    audio_clips.source(path)
+    return [preview(path, offset)]
+
+
+@app.tool()
+async def audio_clip(track: int, clip: int = 0) -> dict:
+    """Inspect an Arrangement audio clip before editing. Use clip.$id. Markers in beats when warped, seconds otherwise."""
+    async with lock:
+        info = audio_clips.inspect(live(), track, clip)
+        c = info["clip"]
+        return dict(
+            clip=c,
+            mode=next(
+                (k for k, v in audio_clips.MODES.items() if v == c["warp_mode"]), None
+            )
+            if c["warping"]
+            else "off",
+            marker_count=len(info["markers"]),
+            markers=info["markers"][:8],
+        )
+
+
+@efficient.audition_tool(app)
+async def try_audio_sequence(
+    session: str,
+    name: str,
+    regions: list[audio_clips.Region],
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Add 1–32 nonoverlapping editable audio clips on a new track. Absolute local path. at is quarter notes from audition start. in_seconds/out_seconds trim the source. Warp omitted plays at tape speed including pitch changes. With warp, beats fits the trimmed region to that duration. Gain 0.4 is unity. Hear A/B then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="audio",
+        name=name,
+        regions=[r.model_dump() for r in regions],
+    )
+
+
+@efficient.audition_tool(app)
+async def try_audio_edit(
+    session: str,
+    track: int,
+    clip: int,
+    clip_id: int,
+    patch: audio_clips.Patch,
+    bar: int,
+    bars: int,
+    intent: str,
+) -> dict:
+    """Use audio_clip first. Edit gain, or change pitch and mode on a warped clip. trim_start/trim_end remove quarter notes from nonlooping warped audio, keeping its timeline start. Use absolute pitch, include the entire clip. Hear A/B then decide."""
+    return await new_edit(
+        session,
+        bar,
+        bars,
+        intent,
+        kind="audio_edit",
+        track=track,
+        clip=clip,
+        clip_id=clip_id,
+        patch=patch.model_dump(),
     )
 
 
@@ -949,7 +1028,7 @@ async def rollback(session: str, ticket: str) -> dict:
 
 def preview(path, offset):
     info = sf.info(path)
-    require(0 <= offset < info.duration and info.channels == 2, "Invalid preview")
+    require(0 <= offset < info.duration and info.channels in (1, 2), "Invalid preview")
     x, sr = sf.read(
         path,
         start=round(offset * info.samplerate),
@@ -957,6 +1036,8 @@ def preview(path, offset):
         always_2d=True,
     )
     data = io.BytesIO()
+    if info.channels == 1:
+        x = x.repeat(2, axis=1)
     sf.write(data, x, sr, format="WAV", subtype="FLOAT")
     data.seek(0)
     return AudioContent(

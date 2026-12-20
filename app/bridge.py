@@ -315,10 +315,20 @@ class Bridge:
                             c,
                             "source",
                             path,
-                            "file_path gain pitch_coarse pitch_fine warping",
+                            "file_path gain pitch_coarse pitch_fine warping warp_mode",
                         )
                     )
         self.populate(jobs)
+        # A human can move a warp anchor without changing a clip boundary.
+        # Include the map in the baseline key and rollback checks.
+        maps = [
+            (clip, "markers", f"id {clip['$id']} warp_markers", "beat_time sample_time")
+            for track in state["tracks"]
+            for clip in track.get("clips", [])
+            if clip.get("source", {}).get("warping") is True
+        ]
+        if maps:
+            self.populate(maps)
         self.random_notes = any(
             n.get("probability", 1) != 1 or n.get("velocity_deviation", 0) != 0
             for t in state["tracks"]
