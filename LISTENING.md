@@ -1,5 +1,15 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Automatic copy and recording cleanup
+
+On Windows with Live 12.4 Suite, the modified study window blocked automatic opening. After reopening the saved study, I used a disposable project to check the sibling-copy workflow. Python created and opened the remix, reconnected after Live restarted the Remote Script and verified the active path and identical SHA-256 checksums. The test returned to the original study copy without saving either file.
+
+For the cleanup check I used the 12-track study at 120 BPM, bars 1–2. A technical rollback removed the fresh B recording, its range copy and both matched files, freeing 5,315,288 bytes. All pre-existing recording paths, the A take, track fingerprint, MIDI notes and saved study checksum survived. Windows temporarily held the new recordings open during capture. The existing readiness retry recovered them.
+
+**Listening decision.** On a fresh connection to the installed server I tried omitting the first beat-four rim to give the high answer room. I heard A (d743ca9d) and B (cd896267) as four-second stereo previews in Codex. B left the two high notes hanging in a gap. The rim in A gave them a clearer pickup into the next chord. Revert, high confidence. B took 5.392 s to capture. The two takes had zero lag, a −0.053 dB change and no full-scale samples. The interval from the last delivery to decision was 16.501 s.
+
+The restored notes matched the original and no ticket remained pending. Cleanup freed 7,841,792 bytes including the earlier superseded baseline, with zero skipped files. I replayed A after deletion and verified that B's recording and listening copies were gone. The report and decision remained. Keep, refine, changed files, busy handles and saved references were checked separately in local tests.
+
 ## Reusing shorter passages and reading changed controls
 
 Live 12.4 Suite on Windows, 12-track verified study copy, 120 BPM in 4/4, stereo Main at 44.1 kHz. The baseline was commit `851db1c`. Both runs enabled reuse and performed the same operations. Each timing is one observation on this machine. No model reasoning or preview transfer is included in the handler timings.

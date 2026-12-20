@@ -6,25 +6,41 @@ The repository is [Alex-Roch/AbletonMCPLiveListen](https://github.com/Alex-Roch/
 
 **Upgrading from Glass Steps**. An existing installation can stay in its original directory. To migrate, place the checkout in the new folder, run `app\Setup.ps1` without surface flags to build its environment and update the paths in the existing Codex block. Keep the same remix directory and Remote Script. Preserve the matching `work\remote-owned.json` receipt for removal. Never move a virtual environment or rename sample folders inside Live projects. The old `GLASS_STEPS_RUNS`, `GLASS_STEPS_LIBRARY` and `GLASS_STEPS_CACHE` settings still work. The corresponding `AMLL_` variables take priority. Start a new Codex session and verify the open Set before writing.
 
-## Fast start with an existing copy
+## Remix an existing Set
 
-Open a previously verified remix and use `remix_status`. Reuse its session if verified. No new Save As is needed.
+Open the saved song in Live and stop playback. Ask Codex to start a remix.
 
-For a new song, save the source, duplicate the .als in the same folder with Explorer, rename the duplicate and open it in Live. Before editing or saving the duplicate, identify both files explicitly in chat.
+> Use ableton_live to develop a remix of the open Set. Work on a verified copy. Listen to bars 1–8, try a gentle answering phrase on a stock instrument and compare it in the mix. Keep it only if it improves the groove.
 
-> Original is Song.als. I opened Song Remix.als in the same folder. Register that duplicate with register_copy and verify remix_status. Listen to bars 1–8. Try a gentle answering phrase with a Live Sounds preset, compare both recordings and save only the verified remix if it helps.
+AMLL starts with `remix_status(overview=true)`. Inspection alone never makes a copy. Codex reuses a verified remix. For a saved original, the default is `prepare_remix()`. Python creates a unique sibling such as `Song Remix-8c4d9012.als`, checks the bytes, registers the copy and asks Windows to open it in Live. **Opening a different Set clears Live's Undo history.** The original file stays untouched. Keep it available and unchanged. Both Sets share project media and backups.
 
-Use absolute paths in the tool call. Registration checks the open Set, distinct files, matching bytes and source checksum. It cannot infer which of two identical files is the original. Later sessions recognize the registered path and its staged versions. Keep the original available and unchanged. If it changes, stop and review. Use normal Save As for unsaved material, nonidentical versions or a separate project. Sibling Sets share media, backups and the project recording folder. Never destructively edit shared samples. Registration saves setup steps. Real-time capture, listening and staged reloads still apply.
+- Leave one Live 12 window open. The command checks the saved window title, Live transport, source identity, and Windows .als association. It won't save the source, dismiss a prompt or overwrite a file. It reconnects after Live reloads the Remote Script. A slow load may take longer than the 30-second check. Wait for the load, then run `remix_status` again. Before writing, require the exact copy path, session and `protected=false`.
+- For a standalone Python launch, use the setup variables below, including the same `AMLL_RUNS` as Codex, then run `& $python -B .\app\companion.py remix`. Disconnect other bridge clients first. A retry can reuse an unopened, byte-identical reservation.
+- For unsaved work, an unrecognized title or a separate project, use `new_destination` and Live **Save As** to the returned path. Verify the resulting session before continuing. For a duplicate you already made in Explorer, open it before editing and supply the absolute original and copy paths to `register_copy`. The files must still have identical bytes.
 
-## First session with Save As
+## First listen and edit
 
-> Use ableton_live to remix the open Set. Start with remix_status(overview=true). Reserve a copy, use Live Save As and verify its identity. Listen to eight bars in context. Find space for a short answering phrase on a stock instrument. Compare the actual A/B recordings in the mix and decide whether to keep it. Check the whole section again, save only the verified copy and tell me what you heard.
-
-1. Leave Live stopped with the source open. Use `remix_status(overview=true)`. Request `inspect_set(devices=true)` only if you need the device browser. Call `new_destination`. Save As in Live to the returned path, including the filename. Live can create its own Project directory under the reservation. Check `remix_status` again. Require the exact session and `protected=false`. Start a new reservation for each new version.
+1. Inspect the verified copy with `remix_status(overview=true)`. Request `inspect_set(devices=true)` only if you need the device browser.
 2. `listen(session,bar=1,bars=8,pre=1,tail=0)` captures Main via Resampling. Use `hear` with the take ID immediately above the `audio` directory, at offsets 0, 4, 8 … seconds. Each reply carries up to four seconds of stereo PCM at 24 kHz. If the client presents only text, use a short manual attachment or report measurements only. No extra audio service or paid API adapter is enabled.
 3. Use one `try_*` operation. Each produces fresh A/B recordings, exact ranges, signal checks and a ticket. Use `hear` for both, including any relevant approach and landing. Use raw `range.wav` to judge dynamics. For tone, both `matched-A.wav` and `matched-B.wav` live in take B. These use equal RMS and preserve the raw levels separately.
 4. Submit `decision(session,ticket,choice,heard,confidence)`. Choose `keep`, `refine` or `revert`. The last two restore the earlier version. Replay ambiguous comparisons or retain A. A pending pair blocks further auditions. `rollback` can recover a verified edit while the same Set and object IDs are still live. Stay in the same open Set except when following the saved-version workflow below.
 5. After several changes hear 8–16 bars again. Review longer arrangements in sections. Save only the verified copy. Keep original media available or use Collect All and Save on the copy for a portable project.
+
+## Automatic recording cleanup
+
+Finish any A/B or level-matched listening **before** submitting a decision. Both sides remain available while the ticket is pending. After a successful decision or verified rollback, AMLL releases the unused resampling audio.
+
+| Event | Audio kept |
+| --- | --- |
+| Keep | B becomes the latest accepted take |
+| Revert, refine or rollback | The rejected B is released. A remains available after a pending trial |
+| New standalone listen | The latest context replaces the previous one |
+
+The latest context, current winning take and active baseline can overlap. Once a take is superseded, its eligible raw recording, range and tail copies can be deleted. Both matched files are temporary. Decision notes, measurements, checksums, MIDI and rollback data stay on disk. Old take IDs may refer to released audio. Capture again if needed.
+
+AMLL records ownership at capture time. It checks the project boundary, newly saved Sets, visible Arrangement and Session clips, take lanes and nested Simpler sources. It checks file identity and SHA-256 under an exclusive Windows handle before deletion. Busy, changed, linked or referenced files are left in place. The `cleanup` result reports bytes freed, skipped files or a deferred check. Previous installations' recordings, imported samples and MRecorder files are outside this policy. Interrupted operations and uncertain files can still need manual review.
+
+Keep hands off Live while AMLL works. Live's Undo history, unrelated projects and opaque plug-in state cannot be fully inspected. Avoid reusing temporary recordings as project media. To retain all future audio, add `AMLL_KEEP_AUDIO = '1'` inside the existing MCP `env` table and start a fresh Codex session. The storage cap still applies.
 
 ## Low-overhead sessions
 
@@ -34,7 +50,7 @@ Use absolute paths in the tool call. Registration checks the open Set, distinct 
 - For new MIDI phrases each note can be a four-value row `[pitch,start_time,duration,velocity]`. For example, `"notes":[[60,0,0.5,92],[67,0.75,0.25,78]]` plays C then G. Times use quarter notes relative to the clip. The original named fields still work. For edits to existing notes use the IDs and named changes from `clip_notes`.
 - `hear(session,ticket=...)` delivers the raw A and B audio from a completed pair in one call. Use `blocks=1` for up to four seconds each or `blocks=2` for up to eight. All A blocks precede all B blocks. Use the same `offset` in seconds for both. If A is already in context, request just B by take. Use single takes for matched audio or tails.
 
-- `inspect_set()` returns track indices, clip counts, beat spans, devices and outputs. For a single track request `track=5`. `clip_notes` and `device_parameters` return paged rows in the listed column order. Use `offset`, `limit` and a parameter name `query`. Request `detail=true` for the former full responses, including IDs. This also works on listens and trials. Full evidence stays on disk.
+- `inspect_set()` returns track indices, clip counts, beat spans, devices and outputs. For a single track request `track=5`. `clip_notes` and `device_parameters` return paged rows in the listed column order. Use `offset`, `limit` and a parameter name `query`. Request `detail=true` for the former full responses, including IDs. This also works on listens and trials. Full reports stay on disk.
 - `project_recap(session,limit=5)` summarizes prior decisions, including capture times and the interval from audio delivery to decision. This interval includes tool overhead. Supply `brief` to persist up to 800 characters of musical direction, constraints and next steps. History is shared by the reservation's versions. Verify current state before acting on it.
 - `listen` returns a take ID. A completed audition returns `a.take` and `b.take`. Use `hear(session,take,offset=0,blocks=2)` for up to eight seconds in one call. Each of up to four blocks carries at most four seconds. Check that all blocks actually arrive. Use one block at a time if necessary.
 - For a continuous, hands-off pass, set `reuse=true` on each listen and direct trial. AMLL can reuse a baseline for up to 120 seconds on one connection. It checks the Set, save timestamp and size, visible state, local sample file metadata and hashes of the listening files and report. Keeping an edit can promote B. A verified revert can reuse A. B is always freshly captured.
@@ -48,7 +64,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 46-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 20 tools covering copy protection, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for samples, plug-ins, presets, automation, MPE and streaming. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 47-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 21 tools covering copy protection, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for samples, plug-ins, presets, automation, MPE and streaming. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 
@@ -192,7 +208,7 @@ Audio controls adapt the property handling in [wstierhout v2.0.1](https://github
 The Windows setup pins [serum2-preset-loader](https://github.com/wiillownet/serum2-preset-loader) 0.7.0, cbor2 6.3.0 and zstandard 0.26.0. The converter supplies VST3 processor and controller states. The bridge reads a hash-checked local Live 12 Suite Core Library rack, removes its original devices and references, and inserts the Serum 2 instrument state. No Core Library file or Xfer preset is overwritten. Re-run Setup.ps1 after upgrading from older versions.
 
 - Verified on Live 12.4 Suite and Serum 2.0.23 with two factory plucks. The rack format is version-sensitive. A different Core Library, preset above 16 MiB, missing dependencies or unsupported conversion can require the editor path. Check the actual sound, especially when samples, user wavetables or MPE are involved. The bridge verifies the selected file, rack hash, chain and active plug-in. It cannot read Serum's entire live internal state.
-- Live indexes the generated .adg in `AMLL Racks` beside the verified Set. Rack files are content-addressed, capped together at 128 MiB and retained after rollback for repeat loads and Live history. They contain local preset data. Keep them private. The original and an Explorer duplicate may share this project folder.
+- Live indexes the generated .adg in `AMLL Racks` beside the verified Set. Rack files are content-addressed, capped together at 128 MiB and retained after rollback for repeat loads and Live history. They contain local preset data. Keep them private. Sibling Sets share this project folder.
 - The synth and MIDI remain editable. Existing top-level controls see the Rack. Use `editor=true` if you need a top-level Serum instance for Configure. Save As, staged Set reloads, hidden controls and some vendor editors can still require GUI assistance.
 
 ## Edits
@@ -337,5 +353,5 @@ To recreate the original study, use a fresh empty 120 BPM 4/4 Set, reserve from 
 
 - One authenticated loopback client uses upstream protocol 2. `render_and_analyze` creates a temporary stereo recording track. Main includes returns and Main processing. Cue, external-only outputs and interface effects are outside the capture. No microphone, loopback driver or export dialog is needed. A Windows writer may still hold the WAV at stop. The bridge checks for that specific error, waits for file readiness and validates the captured clip.
 - The reservation checks the source hash and the active saved path. Transport and recording guards, visible state fingerprints, readbacks, ID-based inverses and the local evidence folder protect each pass. No global Undo. Keep hands off Live during the transaction. The UI and Remote Script cannot form an atomic lock. Hidden plug-in state and every automation envelope cannot be fingerprinted. If an interruption leaves a mismatch, inspect the copy and its ticket before continuing. Never blindly retry a write.
-- Captures stop at a conservative storage budget. Preserve Samples\Recorded and evidence files. Use Live's file manager before removing any media. No automated recording deletion.
+- The capture budget is 512 MiB. Automatic cleanup covers verified temporary files only. Review remaining project media with Live’s file manager before removing anything.
 - For removal, finish pending decisions, disconnect Codex, set only the installed slot to None and exit Live. Run `codex mcp remove ableton_live` and `.\app\Setup.ps1 -RemoveSurface` from the installation checkout. Removal verifies its receipt and file hash. Keep projects, media and evidence. Archive the inactive checkout separately.

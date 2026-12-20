@@ -230,6 +230,9 @@ def compare(a, b, matched=False):
             dest = b / ("matched-" + name + ".wav")
             require(not dest.exists(), "Matched pair already exists")
             sf.write(dest, v * g, sr, subtype="FLOAT")
+        from retention import matched as mark_matched
+
+        mark_matched(b)
     return dict(
         lag_frames=int(lags[idx]),
         correlation=float(score),

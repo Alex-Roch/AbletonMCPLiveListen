@@ -3,6 +3,7 @@
 import json
 import time
 import uuid
+import retention
 from pathlib import Path
 import anyio
 from mcp.server.mcpserver import MCPServer
@@ -518,16 +519,9 @@ class Bridge:
         yield from self.folder.rglob("*")
         if getattr(self, "external_copy", False):
             # Shared project media belongs to the artist. Count our recordings.
-            yield from (self.expected.parent / "Samples" / "Recorded").glob(
-                "MCP Rec master*"
-            )
             for record in self.folder.glob("*/recorded.json"):
                 path = Path(json.loads(record.read_text(encoding="utf8"))["file_path"])
-                if (
-                    path.parent != self.expected.parent / "Samples" / "Recorded"
-                    or not path.name.startswith("MCP Rec master")
-                ):
-                    yield path
+                yield path
         else:
             yield from self.expected.parent.rglob("*")
 
@@ -561,6 +555,7 @@ class Bridge:
         )
         run = self.folder / uuid.uuid4().hex
         run.mkdir()
+        previous = retention.inventory(self)
         save(run / "before.json", before)
         self.temp = set()
         self.pre_ids = {t["$id"] for t in before["tracks"]}
@@ -616,4 +611,5 @@ class Bridge:
             "Live",
             verified=verified,
         )
+        retention.record(self, run, info, previous)
         return dict(directory=str(run / "audio"), report=info)

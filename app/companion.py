@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import time
 import soundfile as sf
 from pathlib import Path
@@ -38,6 +39,7 @@ import note_edits
 import plugins
 import presets
 import efficient
+import retention
 import tap
 import audio_clips
 import samplers
@@ -73,7 +75,7 @@ def checksum(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def reserve(source=None, duplicate=None):
+def reserve(source=None, duplicate=None, *, initial_hash=None):
     token = uuid.uuid4().hex
     parent = RUNS / token
     parent.mkdir(parents=True, exist_ok=False)
@@ -82,6 +84,9 @@ def reserve(source=None, duplicate=None):
         record.update(source=str(source), source_sha256=checksum(source))
     if duplicate:
         record["duplicate"] = str(duplicate)
+    if initial_hash:
+        require(record["source_sha256"] == initial_hash, "Source changed during copy")
+        record["initial_hash"] = initial_hash
     stem = ("Remix-" if source else "Study-") + token[:8]
     record["stem"] = stem
     save(parent / "reservation.json", record)
@@ -120,6 +125,19 @@ def bind(b, session):
             "Original changed since Save As. Inspect the Set before continuing.",
         )
     require(b.folder.resolve() == b.folder, "Linked evidence directory refused")
+    if record.get("initial_hash"):
+        verified = parent / "opened.json"
+        if not verified.exists():
+            require(
+                active == candidates[0] and checksum(active) == record["initial_hash"],
+                "Remix changed before first verification. Inspect both files.",
+            )
+            save(verified, dict(copy=str(active), sha256=record["initial_hash"]))
+        require(
+            json.loads(verified.read_text(encoding="utf8"))
+            == dict(copy=str(candidates[0]), sha256=record["initial_hash"]),
+            "Invalid first-open receipt",
+        )
     b.folder.mkdir(exist_ok=True)
     return b
 
@@ -137,7 +155,7 @@ app = efficient.CompactServer(
     lifespan=life,
     instructions=(
         "Start with remix_status(overview=true). Never record, edit or save the original. Reuse verified copies. "
-        "If protected, register_copy only for an explicit original and duplicate, else new_destination then Live Save As to save_as. Recheck status. "
+        "For remix requests on a saved original, use prepare_remix then recheck remix_status. For an explicit user duplicate use register_copy. For unsaved work use new_destination and Live Save As. "
         "Resume via project_recap. Prefer direct tools and favorites. MIDI rows=[pitch,start_time,duration,velocity]. "
         "Listen to 8 bars first, then 1–2 for tweaks or 4 for phrases. reuse=true only for exclusive stable work without outside changes. "
         "Use brief parameter pages and repeat reads with since=revision. Hear A/B via hear(session,ticket=...) before decision. Revert ambiguous edits. Report measurements only without audio. Save only the verified copy."
@@ -169,6 +187,128 @@ def session_for(current):
         ):
             return token
     return ""
+
+
+def clean_window(src):
+    """Live 12.4 exposes no dirty flag via LOM. Never respond to a save prompt."""
+    import win32api
+    import win32gui
+    import win32process
+
+    windows = []
+
+    def collect(hwnd, _):
+        if win32gui.GetClassName(
+            hwnd
+        ) == "Ableton Live Window Class" and win32gui.IsWindowVisible(hwnd):
+            windows.append(hwnd)
+
+    win32gui.EnumWindows(collect, None)
+    require(len(windows) == 1, "Need one visible Live window with a saved source")
+    hwnd = windows[0]
+    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+    process = win32api.OpenProcess(0x410, False, pid)
+    try:
+        exe = Path(win32process.GetModuleFileNameEx(process, 0))
+    finally:
+        process.Close()
+    require(
+        exe.stem.startswith("Ableton Live 12 ")
+        and win32gui.GetWindowText(hwnd) == f"{src.stem} - {exe.stem}"
+        and win32gui.IsWindowEnabled(hwnd),
+        "Unsaved changes, dialog or unknown title. Preserve work with Live Save As.",
+    )
+    require(
+        Path(win32api.FindExecutable(str(src))[1]).samefile(exe),
+        "Associate .als with the running Live build or use Save As",
+    )
+
+
+def ready_source(b, src):
+    song = b.song()
+    check_copy(song, src)
+    require(
+        Path(song["file_path"]) == src
+        and not src.is_relative_to(RUNS)
+        and not session_for(src),
+        "Use an original saved Set outside managed sessions",
+    )
+    clean_window(src)
+
+
+@app.tool()
+async def prepare_remix() -> dict:
+    """For a remix request, duplicate the clean stopped original beside itself and ask Windows to open it. Verify with remix_status before work. Switching Sets clears Undo."""
+    async with lock:
+        b = live()
+        src = path_for(b.song())
+        ready_source(b, src)
+        initial = checksum(src)
+        for r in reservations():
+            if (
+                r.get("initial_hash") == initial
+                and Path(r["source"]) == src
+                and not (RUNS / r["token"] / "opened.json").exists()
+            ):
+                dest = Path(r["duplicate"])
+                if (
+                    dest.parent == src.parent
+                    and dest.suffix.lower() == ".als"
+                    and dest.resolve() == dest
+                    and dest.is_file()
+                    and dest.stat().st_nlink == 1
+                    and not dest.samefile(src)
+                    and checksum(dest) == initial
+                ):
+                    token = r["token"]
+                    break
+        else:
+            dest = src.with_name(f"{src.stem} Remix-{uuid.uuid4().hex[:8]}.als")
+            require(
+                not session_for(dest)
+                and all(
+                    Path(r["source"]) != dest for r in reservations() if r.get("source")
+                ),
+                "Reserved path collision",
+            )
+            with src.open("rb") as source, dest.open("xb") as output:
+                shutil.copyfileobj(source, output)
+            require(
+                dest.resolve() == dest
+                and dest.stat().st_nlink == 1
+                and checksum(dest) == initial,
+                "Remix copy verification failed",
+            )
+            token = reserve(src, dest, initial_hash=initial)["session"]
+        require(checksum(src) == initial, "Source changed during copy")
+        ready_source(b, src)
+        os.startfile(str(dest), "open")
+        # Live restarts its Remote Script when a Set opens. Drop the old socket
+        # before polling. A slow load can be resumed safely with remix_status.
+        close()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            try:
+                clean_window(dest)
+                active = live()
+                song = active.song()
+            except (OSError, RuntimeError):
+                close()
+                continue
+            if song.get("file_path") and path_for(song) == dest:
+                bind(active, token)
+                return dict(
+                    session=token,
+                    verified_copy=str(dest),
+                    original=str(src),
+                    protected=False,
+                )
+        return dict(
+            open_in_live=str(dest),
+            protected=True,
+            next_step="Wait for Live, then require remix_status with this exact path and protected=false. Never dismiss a save prompt.",
+        )
 
 
 @app.tool()
@@ -222,7 +362,7 @@ async def remix_status(overview: bool = False) -> dict:
         result = dict(
             song=s,
             protected=True,
-            next_step="Use new_destination, then Live Save As. Never save over the source.",
+            next_step="For a remix use prepare_remix on a clean saved source. For unsaved work use new_destination and Live Save As.",
         )
         if s.get("file_path"):
             current = path_for(s)
@@ -388,7 +528,11 @@ async def listen(
     """Internal real-time recording in a stopped saved copy. Bar numbers start at 1, pre in bars, tail in beats."""
     async with lock:
         b = bind(live(), session)
-        return await efficient.baseline(b, bar, bars, pre, tail)
+        result = await efficient.baseline(b, bar, bars, pre, tail)
+        if pending(b):
+            return result
+        summary = retention.rotate(b, context=result)
+        return dict(result, cleanup=summary)
 
 
 @efficient.audition_tool(app)
@@ -1093,20 +1237,27 @@ def pending(b):
     )
 
 
+def release(b, ticket, choice, result):
+    if result.get("complete") is not False and not pending(b):
+        result["cleanup"] = retention.rotate(b, ticket=ticket, choice=choice)
+    return result
+
+
 @app.tool()
 async def decision(
     session: str, ticket: str, choice: str, heard: str, confidence: str
 ) -> dict:
-    """Log keep, refine or revert. Refine and revert restore the earlier version."""
+    """Finish listening first. Keep B or restore A via refine/revert. Releases superseded recordings."""
     async with lock:
         b = bind(live(), session)
         if versions.file(b, ticket, "stage").exists():
-            return versions.finish(b, ticket, choice, heard, confidence)
+            result = versions.finish(b, ticket, choice, heard, confidence)
+            return release(b, ticket, choice, result)
         require(
             versions.file(b, ticket, "pair").exists(),
             "Finish Configure via complete_plugin or rollback first.",
         )
-        return decide(b, ticket, choice, heard, confidence)
+        return release(b, ticket, choice, decide(b, ticket, choice, heard, confidence))
 
 
 @app.tool()
@@ -1115,22 +1266,24 @@ async def rollback(session: str, ticket: str) -> dict:
     async with lock:
         b = bind(live(), session)
         if versions.file(b, ticket, "stage").exists():
-            return versions.finish(
+            result = versions.finish(
                 b, ticket, "revert", "Earlier version retained.", "unrated"
             )
+            return release(b, ticket, "revert", result)
         if ticket in pending(b):
             if (
                 versions.file(b, ticket, "configure").exists()
                 and not versions.file(b, ticket, "pair").exists()
             ):
                 return await edits.complete(b, ticket, None, abort=True)
-            return decide(
+            result = decide(
                 b,
                 ticket,
                 "revert",
                 "Earlier version retained. No listening judgment.",
                 "unrated",
             )
+            return release(b, ticket, "revert", result)
         require(not pending(b), "Finish pending audition first")
         token = uuid.UUID(ticket).hex
         tx = json.loads((b.folder / (token + ".json")).read_text())
@@ -1139,8 +1292,13 @@ async def rollback(session: str, ticket: str) -> dict:
             require(not record.exists(), "Already restored")
             result = edits.restore(b, tx)
             save(record, result)
-            return result
-        return dict(inverse=b.revert(ticket))
+        else:
+            record = b.folder / (token + "-rollback.json")
+            require(not record.exists(), "Already restored")
+            result = dict(inverse=b.revert(ticket))
+            save(record, result)
+        b.mix_cache = b.candidate = None
+        return release(b, ticket, "revert", result)
 
 
 def preview(path, offset):
@@ -1202,6 +1360,10 @@ async def hear(
                 path.resolve() == path and (folder / "quality.json").is_file(),
                 "Invalid take",
             )
+            require(
+                path.is_file(),
+                "Audio released or missing. Listen again for a fresh take.",
+            )
             duration = sf.info(path).duration
             require(0 <= offset < duration, "Invalid offset")
             if delivered:
@@ -1231,6 +1393,8 @@ async def main(a):
         return doctor.run("127.0.0.1", connection.live_port())
     if a.action == "prepare":
         return reserve()
+    if a.action == "remix":
+        return await prepare_remix()
     if a.action == "inspect":
         return await inspect_set(True)
     if a.action == "study":
@@ -1252,7 +1416,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=PROGRAM)
     p.add_argument(
         "action",
-        choices="serve prepare doctor inspect study calibrate blind pending capture".split(),
+        choices="serve prepare remix doctor inspect study calibrate blind pending capture".split(),
     )
     p.add_argument("session", nargs="?")
     p.add_argument("--bar", type=int, default=1)

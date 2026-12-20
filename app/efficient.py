@@ -9,6 +9,7 @@ from collections import OrderedDict
 import json
 import time
 import uuid
+import retention
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from listening import Range, require, subrange
@@ -17,7 +18,7 @@ from bridge import check_copy
 reuse_enabled = ContextVar("reuse_enabled", default=False)
 TTL = 120
 CORE = frozenset(
-    "register_copy remix_status inspect_set project_recap new_destination clip_notes "
+    "prepare_remix register_copy remix_status inspect_set project_recap new_destination clip_notes "
     "listen hear try_mute try_clip_mute try_velocity_ramp try_edit_notes try_instrument "
     "try_midi try_effect device_parameters parameter_scale try_parameter decision rollback".split()
 )
@@ -209,6 +210,7 @@ def from_context(b, cached, key):
     )
     out = b.folder / uuid.uuid4().hex / "audio"
     child = subrange(take, source, span, out)
+    retention.record(b, out.parent, child["report"], None)
     b.last_excerpt = (key, created, child, evidence(child))
     return child
 
@@ -259,7 +261,7 @@ def decided(b, token, choice):
 
 def take_summary(take):
     r = take["report"]
-    return dict(
+    result = dict(
         take=Path(take["directory"]).parent.name,
         beats=r["requested_beats"],
         capture_beats=r["capture_beats"],
@@ -269,6 +271,9 @@ def take_summary(take):
         full_scale=r["requested"]["at_full_scale"],
         rms=r["requested"]["rms_dbfs"],
     )
+    if any(take.get("cleanup", {}).values()):
+        result["cleanup"] = take["cleanup"]
+    return result
 
 
 def compact(result):
