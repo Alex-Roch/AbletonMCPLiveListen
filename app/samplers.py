@@ -144,7 +144,7 @@ def chain_fields(rack):
     return CHAIN if rack["class_name"] == RACK else "name mute solo"
 
 
-def expand(b, devices, full=False):
+def expand(b, devices):
     """Read each rack level in batches. Never follow a caller-supplied ID."""
     seen = set()
     layer = devices
@@ -163,18 +163,6 @@ def expand(b, devices, full=False):
             ]
         )
         layer = [d for ch in parts for d in ch["devices"]]
-        if full:
-            b.populate(
-                [
-                    (
-                        d,
-                        "parameters",
-                        ref(d) + " parameters",
-                        "name value automation_state",
-                    )
-                    for d in layer
-                ]
-            )
         devices.extend(layer)
 
 
@@ -240,15 +228,22 @@ def state(b, device, pad=None, device_id=None):
     )
 
 
-def fingerprint_samples(b, tracks):
+def fingerprint_samples(b, tracks, maps=()):
     """Batch sample and rack reads. A replacement changes Sample IDs even on rollback."""
     devices = [d for t in tracks for d in t["devices"]]
-    expand(b, devices, full=True)
+    outer = len(devices)
+    expand(b, devices)
     voices = [d for d in devices if d["class_name"] == SIMPLER]
-    if not voices:
-        return
     b.populate(
-        [(d, "voice", ref(d), "playback_mode multi_sample_mode sample") for d in voices]
+        list(maps)
+        + [
+            (d, "parameters", ref(d) + " parameters", "name value automation_state")
+            for d in devices[outer:]
+        ]
+        + [
+            (d, "voice", ref(d), "playback_mode multi_sample_mode sample")
+            for d in voices
+        ]
     )
     loaded = [d for d in voices if d["voice"].pop("sample", None)]
     b.populate([(d, "sample", ref(d) + " sample", SAMPLE) for d in loaded])

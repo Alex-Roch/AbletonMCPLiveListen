@@ -26,7 +26,6 @@ os.environ.update(
     ABLETON_MCP_SKIP_SCRIPT_INSTALL="1",
     ABLETON_MCP_PROFILE="full",
 )
-from mcp.server.mcpserver import MCPServer
 from mcp.types import AudioContent
 from MCP_Server import doctor, connection
 from bridge import Bridge, check_copy, path_for
@@ -44,7 +43,8 @@ import audio_clips
 import samplers
 import versions
 import expression
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Annotated
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 PROGRAM = "Ableton MCP Live Listen (AMLL)"
 RUNS = Path(
@@ -95,12 +95,9 @@ def reserve(source=None, duplicate=None):
 def bind(b, session):
     token = uuid.UUID(session).hex
     parent = RUNS / token
-    require(
-        parent.resolve() == parent
-        and json.loads((parent / "reservation.json").read_text())["token"] == token,
-        "Invalid reservation",
-    )
+    require(parent.resolve() == parent, "Invalid reservation")
     record = json.loads((parent / "reservation.json").read_text())
+    require(record["token"] == token, "Invalid reservation")
     stem = ("Remix-" if record.get("source") else "Study-") + token[:8]
     paths = [parent / (stem + " Project") / (stem + ".als"), parent / (stem + ".als")]
     if record.get("duplicate"):
@@ -109,11 +106,12 @@ def bind(b, session):
     candidates = [p for p in paths if p.is_file() and p.resolve() == p]
     require(len(candidates) == 1, "Save As to the reserved destination first")
     b.folder = parent / "evidence"
-    active = path_for(b.song())
+    song = b.song()
+    active = path_for(song)
     if active != b.expected:
         b.mix_cache = b.candidate = None
     b.expected = versions.recognize(b.folder, candidates[0], active)
-    check_copy(b.song(), b.expected)
+    check_copy(song, b.expected)
     if record.get("source"):
         original = Path(record["source"])
         require(
@@ -134,22 +132,15 @@ async def life(server):
         close()
 
 
-app = MCPServer(
+app = efficient.CompactServer(
     PROGRAM,
     lifespan=life,
     instructions=(
-        "For an existing Set, start with remix_status and inspect_set. Never record or edit the original. "
-        "Reuse a verified session. If protected and the user explicitly identifies an open Explorer duplicate and its original, call register_copy. Otherwise call new_destination and use Live File > Save Live Set As to its exact save_as path. "
-        "Check remix_status again. Do not use study on an existing song. "
-        "Use project_recap to resume. Request detail=true only when needed. Listen in context with listen and hear(take,blocks). Start with 8 bars, 1–2 for tweaks, 4 for phrases or transitions. "
-        "Use sample_info and hear_sample for local audio, try_audio_sequence for new Arrangement regions and audio_clip before try_audio_edit. "
-        "Use try_simpler or try_drum_rack for sampled MIDI. Inspect sampler_info before try_sampler_edit. "
-        "Set reuse=true only during uninterrupted exclusive work without external edits, changing samples or unstable patches. Otherwise refresh. Reuse an already heard take in context. "
-        "Prefer direct tools and favorites. Group dependent edits. Use GUI only for gaps. Restore original knob values after Configure. "
-        "For pitch/MPE and existing envelopes save the copy, read targets, stage, open version and compare. Keep there or reopen baseline to revert. "
-        "Hear both takes and call decision before the next idea. "
-        "Revert ambiguous edits. "
-        "Report measurements only unless actual audio reached you. Save only the verified remix copy."
+        "Start with remix_status(overview=true). Never record, edit or save the original. Reuse verified copies. "
+        "If protected, register_copy only for an explicit original and duplicate, else new_destination then Live Save As to save_as. Recheck status. "
+        "Resume via project_recap. Prefer direct tools and favorites. MIDI rows=[pitch,start_time,duration,velocity]. "
+        "Listen to 8 bars first, then 1–2 for tweaks or 4 for phrases. reuse=true only for exclusive stable work without outside changes. "
+        "Hear A/B via hear(session,ticket=...) before decision. Revert ambiguous edits. Report measurements only without audio. Save only the verified copy."
     ),
 )
 
@@ -220,11 +211,12 @@ async def register_copy(original: str, copy: str) -> dict:
 
 
 @app.tool()
-async def remix_status() -> dict:
-    """Read-only first step for Ableton remixes. Check source protection, copy identity and pending auditions."""
+async def remix_status(overview: bool = False) -> dict:
+    """Read-only copy identity, protection and pending auditions. overview=true includes the track summary."""
     async with lock:
         b = live()
-        s = b.song()
+        state = b.inspect() if overview else None
+        s = state["song"] if state else b.song()
         # Re-checking identity is a workflow boundary, including after human intervention.
         b.mix_cache = b.candidate = None
         result = dict(
@@ -248,6 +240,8 @@ async def remix_status() -> dict:
                             pending=pending(b),
                             next_step="Verified saved copy. Inspect and hear before editing.",
                         )
+        if state:
+            result["overview"] = efficient.overview(state)
         return result
 
 
@@ -258,9 +252,9 @@ async def inspect_set(
     """Overview with clip counts and beat spans. Supply track for its clips and routing or detail for full state. devices adds browser."""
     async with lock:
         b = live()
-        result = b.inspect()
         if track is not None:
-            return edits.at(result["tracks"], track)
+            return b.inspect(track=track)
+        result = b.inspect()
         if not detail:
             result = efficient.overview(result)
         if devices:
@@ -418,6 +412,22 @@ class Note(BaseModel):
     duration: float = Field(gt=0)
 
 
+def note_row(value):
+    if isinstance(value, (tuple, list)) and len(value) == 4:
+        return dict(
+            zip(("pitch", "start_time", "duration", "velocity"), value, strict=True)
+        )
+    return value
+
+
+NoteInput = Annotated[
+    Note,
+    BeforeValidator(
+        note_row, json_schema_input_type=Note | tuple[int, float, float, int]
+    ),
+]
+
+
 class Point(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     time: float = Field(ge=0)
@@ -522,7 +532,7 @@ async def try_simpler(
     session: str,
     name: str,
     voice: samplers.Voice,
-    notes: list[Note],
+    notes: list[NoteInput],
     bar: int,
     bars: int,
     intent: str,
@@ -546,7 +556,7 @@ async def try_drum_rack(
     session: str,
     name: str,
     pads: list[samplers.Pad],
-    notes: list[Note],
+    notes: list[NoteInput],
     bar: int,
     bars: int,
     intent: str,
@@ -683,7 +693,7 @@ async def try_instrument(
     session: str,
     instrument: str,
     name: str,
-    notes: list[Note],
+    notes: list[NoteInput],
     bar: int,
     bars: int,
     intent: str,
@@ -706,7 +716,7 @@ async def try_midi(
     session: str,
     track: int,
     name: str,
-    notes: list[Note],
+    notes: list[NoteInput],
     bar: int,
     bars: int,
     intent: str,
@@ -745,7 +755,7 @@ async def try_preset(
     source: str,
     name: str,
     key: str,
-    notes: list[Note],
+    notes: list[NoteInput],
     bar: int,
     bars: int,
     intent: str,
@@ -804,7 +814,7 @@ async def try_plugin(
     bars: int,
     intent: str,
     track: int | None = None,
-    notes: list[Note] | None = None,
+    notes: list[NoteInput] | None = None,
     clip_name: str = "Answer",
     configure: bool = False,
 ) -> dict:
@@ -1136,39 +1146,64 @@ def preview(path, offset):
 
 @app.tool(structured_output=False)
 async def hear(
-    session: str, take: str, offset: float = 0, file: str = "range.wav", blocks: int = 1
+    session: str,
+    take: str | None = None,
+    offset: float = 0,
+    file: str = "range.wav",
+    blocks: int = 1,
+    ticket: str | None = None,
 ) -> list[AudioContent]:
-    """Native audio. Request 1–4 consecutive four-second blocks from offset seconds, ending at EOF. Confirm actual delivery."""
+    """Native audio from offset seconds. Supply take for 1–4 four-second blocks, or ticket for raw A then B (1–2 blocks each). Confirm delivery."""
     async with lock:
         require(
             file in ("range.wav", "matched-A.wav", "matched-B.wav", "with-tail.wav"),
             "Unknown copy",
         )
-        folder = (
-            RUNS / uuid.UUID(session).hex / "evidence" / uuid.UUID(take).hex / "audio"
-        )
-        path = folder / file
-        require(
-            path.resolve() == path and (folder / "quality.json").is_file(),
-            "Invalid take",
-        )
-        require(1 <= blocks <= 4, "Request 1–4 blocks")
-        duration = sf.info(path).duration
-        require(0 <= offset < duration, "Invalid offset")
-        audio = [
-            preview(path, offset + 4 * i)
-            for i in range(blocks)
-            if offset + 4 * i < duration
-        ]
-        save(
-            folder / f"delivery-{time.time_ns()}.json",
-            dict(
-                file=file,
-                offset=offset,
-                seconds=min(duration - offset, blocks * 4),
-                sent=time.time(),
-            ),
-        )
+        require((take is None) != (ticket is None), "Give either take or ticket")
+        root = RUNS / uuid.UUID(session).hex / "evidence"
+        if ticket is not None:
+            require(
+                file == "range.wav" and 1 <= blocks <= 2,
+                "For pairs use raw audio, 1–2 blocks per take",
+            )
+            token = uuid.UUID(ticket).hex
+            record = root / f"{token}-pair.json"
+            require(record.resolve() == record and record.is_file(), "Unknown pair")
+            pair = json.loads(record.read_text(encoding="utf8"))
+            require(pair["ticket"] == token, "Wrong pair")
+            takes = [Path(pair[k]["directory"]).parent.name for k in ("a", "b")]
+        else:
+            require(1 <= blocks <= 4, "Request 1–4 blocks")
+            takes = [take]
+        audio = []
+        delivered = []
+        for item in takes:
+            folder = root / uuid.UUID(item).hex / "audio"
+            path = folder / file
+            require(
+                path.resolve() == path and (folder / "quality.json").is_file(),
+                "Invalid take",
+            )
+            duration = sf.info(path).duration
+            require(0 <= offset < duration, "Invalid offset")
+            if delivered:
+                require(duration == delivered[0][1], "Different take durations")
+            audio.extend(
+                preview(path, offset + 4 * i)
+                for i in range(blocks)
+                if offset + 4 * i < duration
+            )
+            delivered.append((folder, duration))
+        for folder, duration in delivered:
+            save(
+                folder / f"delivery-{time.time_ns()}.json",
+                dict(
+                    file=file,
+                    offset=offset,
+                    seconds=min(duration - offset, blocks * 4),
+                    sent=time.time(),
+                ),
+            )
         return audio
 
 

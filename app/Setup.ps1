@@ -65,7 +65,8 @@ try {
     if ($LASTEXITCODE) {throw 'Serum rack dependencies failed'}
 } finally {Pop-Location}
 $env:PYTHONPATH=$repo
-& $python -c "import MCP_Server, soundfile, scipy, mcp, numpy, mido"
+# Prime only the pinned runtime imports. Normal Codex runs stay read-only (-B).
+& $python -c "import sys; sys.dont_write_bytecode=False; import MCP_Server, soundfile, scipy.signal, mcp, numpy, mido"
 if ($LASTEXITCODE) {throw 'Environment verification failed'}
 if ($InstallSurface) {
     if ((Test-Path -LiteralPath $dir) -or (Test-Path -LiteralPath $marker)) {throw 'Refusing to overwrite an existing surface or receipt.'}

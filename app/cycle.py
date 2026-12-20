@@ -14,8 +14,12 @@ async def audition(b, track, clip, note_id, bar, bars, intent, pre=1, tail=0):
     whole = note_id is None
     before = b.notes(track, clip, whole)
     target = (before["clip"]["$id"], note_id)
-    stamp = b.fingerprint(target)
-    baseline = await efficient.baseline(b, bar, bars, pre, tail)
+    reuse = efficient.reuse_enabled.get()
+    if reuse:
+        stamp, full = b.fingerprint(target, include_full=True)
+    else:
+        stamp, full = b.fingerprint(target), None
+    baseline = await efficient.baseline(b, bar, bars, pre, tail, full)
     require(
         b.notes(track, clip, whole) == before and b.fingerprint(target) == stamp,
         "Baseline invalidated by a Set change",
@@ -27,8 +31,12 @@ async def audition(b, track, clip, note_id, bar, bars, intent, pre=1, tail=0):
     ticket = b.change(track, clip, note_id, True)
     try:
         take = await b.capture(bar, bars, pre, tail)
+        if reuse:
+            after, full = b.fingerprint(target, include_full=True)
+        else:
+            after = b.fingerprint(target)
         require(
-            b.fingerprint(target) == stamp,
+            after == stamp,
             "Other changes detected. Discarding comparison.",
         )
         paths = [Path(r["directory"]) for r in (baseline, take)]
@@ -45,7 +53,7 @@ async def audition(b, track, clip, note_id, bar, bars, intent, pre=1, tail=0):
             comparison=comparison,
             ready=time.time(),
         )
-        efficient.offer(b, result)
+        efficient.offer(b, result, full)
         save(b.folder / (ticket + "-pair.json"), result)
         return result
     except BaseException:

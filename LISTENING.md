@@ -1,5 +1,40 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Efficiency pass on the 12-track study
+
+Windows, Live 12.4 Suite, 120 BPM, 4/4. Compared the previous release (`76cf9d3`) with the new installation. Two alternating pairs of fresh processes ran `benchmark.py --test-copy … --reuse` against the same verified Set. Each run muted the same rim note twice, reused A on the second pass, captured 12 seconds of music in real time and verified both inverses. A Windows recording lock triggered the existing post-stop file readiness check. The recordings passed validation.
+
+| Measurement | Previous | Updated |
+| --- | ---: | ---: |
+| Whole process in seconds, including startup and verification | 31.56 / 28.33 | 24.70 / 24.19 |
+| Eight MCP handlers in seconds | 22.26 / 21.93 | 20.96 / 20.92 |
+| First trial in seconds | 13.60 / 13.31 | 13.61 / 13.74 |
+| Repeat trial in seconds | 7.70 / 7.58 | 6.63 / 6.50 |
+| Live requests in timed handlers | 392 / 392 | 275 / 274 |
+| MCP text bytes in timed handlers | 12,440 / 12,440 | 6,660 / 6,659 |
+
+Startup benefits from precompiled dependency imports and deferring SciPy signal processing until the first audio operation. The first trial can take slightly longer. Timed handlers exclude model reasoning, audio transfer and fixture assertions. Whole-process times include Python startup and fixture assertions. The sample is small and machine load varies.
+
+### Local token measurements
+
+These are estimates from a local `o200k_base` tokenizer, excluding audio, client framing, system prompts, reasoning and caching. They do not establish billed usage. The client can load only a subset of tools. The schema row counts compact JSON for the full SDK tool list plus server instructions. The six replies use the actual MCP text for status, overview, notes on track 5, parameters on track 8 device 0, track 5 detail and the Drum Rack on track 11. The phrase uses 32 consecutive quarter-beat notes at velocity 82, pitches 60–67 repeated.
+
+| Text | Previous tokens | Updated tokens |
+| --- | ---: | ---: |
+| Tool list and instructions | 9,466 | 7,776 |
+| Six read replies | 4,687 | 2,762 |
+| MIDI phrase argument, named fields vs rows | 674 | 385 |
+
+### Fresh Codex check
+
+The updated installation exposed all 46 tools. Combined status and overview agreed with a separate inspection. In bars 3–4 I tried continuing the opening percussion with four compact MIDI rows. The paired preview contained exactly the same audio bytes as separate requests, A then B (0aa3550c / ddf2f8ae, capture 7.365 / 7.348 s with pre-roll, lag 0 frames, +0.021 dB, zero full-scale samples). The ticks filled the gap after the snare, but the high reply had more room without them. Revert, medium confidence. The saved source checksum, visible Set fingerprint, track and note readbacks matched afterward.
+
+### Next performance targets
+
+1. Real-time playback accounted for 12 of about 21 handler seconds. Keep previews short around the change and reuse only verified A takes. Measure the existing MRecorder path on a larger Set before changing capture defaults.
+2. The parameter page still consumed 872 tokens. Use `query` and small pages when the control is known. Consider returning only changed rows on repeat inspections, with full reads available after uncertainty.
+3. Profile deep racks and high note counts. Check how much time goes into state verification before introducing any persistent cache. Hidden plug-in state, samples and human edits remain reasons to invalidate it.
+
 ## Layered pad 46 and Simpler cuts
 
 Live 12.4 Suite on Windows, verified 12-track copy, 120 BPM in 4/4. I heard bars 1–8 (f0c63c64) before editing. The backbeat and small high replies needed room. I heard both four-second stereo previews of every bars 1–2 trial below. All eight pairs measured zero frames of lag at the correlation peak and no full-scale samples. Capture and last-audio-to-decision intervals are in seconds. The latter includes tool overhead.

@@ -7,11 +7,52 @@ import hashlib
 import json
 import time
 from pathlib import Path
+from mcp.server.mcpserver import MCPServer
 from listening import require
 from bridge import check_copy
 
 reuse_enabled = ContextVar("reuse_enabled", default=False)
 TTL = 120
+
+
+def input_schema(value):
+    """Drop generated display titles without touching field names or validation."""
+    if isinstance(value, list):
+        return [input_schema(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        k: {name: input_schema(v) for name, v in child.items()}
+        if k in ("properties", "$defs")
+        else input_schema(child)
+        for k, child in value.items()
+        if k != "title"
+    }
+
+
+class CompactServer(MCPServer):
+    """Trim the public companion's discovery and text, leaving the Live client alone."""
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        return [
+            t.model_copy(update={"input_schema": input_schema(t.input_schema)})
+            for t in tools
+        ]
+
+    async def call_tool(self, name, arguments, context=None):
+        result = await super().call_tool(name, arguments, context)
+        if not getattr(result, "is_error", False):
+            for part in getattr(result, "content", []):
+                if part.type == "text" and part.text.startswith(("{\n", "[\n")):
+                    try:
+                        value = json.loads(part.text)
+                    except ValueError:
+                        continue
+                    part.text = json.dumps(
+                        value, ensure_ascii=False, separators=(",", ":")
+                    )
+        return result
 
 
 def recap(folder, limit, brief):

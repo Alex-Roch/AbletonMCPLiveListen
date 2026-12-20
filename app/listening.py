@@ -9,7 +9,6 @@ from pathlib import Path
 import time
 import numpy as np
 import soundfile as sf
-from scipy.signal import correlate, correlation_lags, resample_poly
 from mcp.server.mcpserver.exceptions import ToolError
 
 
@@ -163,6 +162,8 @@ def excerpt(raw, span, out, clip_start, elapsed, mode, *, verified=None):
 
 
 def compare(a, b, matched=False):
+    from scipy.signal import correlate, correlation_lags
+
     q, r = [json.loads((p / "quality.json").read_text()) for p in (a, b)]
     require(
         all(q[k] == r[k] for k in ("mode", "request", "requested_frames", "rate")),
@@ -199,6 +200,8 @@ def compare(a, b, matched=False):
 
 
 def native(path):
+    from scipy.signal import resample_poly
+
     x, sr = sf.read(path, always_2d=True)
     require(len(x) <= sr * 65 and np.isfinite(x).all(), "Invalid listening copy")
     g = math.gcd(sr, 24000)

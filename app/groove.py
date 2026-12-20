@@ -6,7 +6,6 @@ import mido
 from blind import voice, SR
 from listening import require, save, excerpt
 import time
-from scipy.signal import resample
 
 
 def materials():
@@ -159,6 +158,8 @@ async def build(b, folder):
 
 
 def synthesize(b, indices, folder):
+    from scipy.signal import resample
+
     """Offline listening only. Read the actual simulator MIDI through the protocol."""
     t = time.monotonic()
     stereo = np.zeros((16 * SR, 2))

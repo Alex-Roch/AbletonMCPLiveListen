@@ -1,4 +1,4 @@
-"""On a verified Study Rim test copy only. Measures tool text, not billed tokens."""
+"""Read-only profile, or a reversible Study Rim fixture trial. No remote telemetry."""
 
 import argparse
 import asyncio
@@ -64,6 +64,27 @@ async def run(session, warm=False):
         print(json.dumps(row), flush=True)
         return result
 
+    if session is None:
+        tools = await api.app.list_tools()
+        schemas = [t.model_dump(mode="json", exclude_none=True) for t in tools]
+        status = await measure("remix_status", overview=True)
+        print(
+            json.dumps(
+                dict(
+                    read_only=True,
+                    tracks=len(status["overview"]["tracks"]),
+                    tools=len(tools),
+                    schema_bytes=len(
+                        json.dumps(
+                            schemas, ensure_ascii=False, separators=(",", ":")
+                        ).encode()
+                    ),
+                    instruction_bytes=len(api.app.instructions.encode()),
+                )
+            )
+        )
+        return
+
     status = await measure("remix_status")
     require(
         status.get("session") == session
@@ -127,9 +148,13 @@ async def run(session, warm=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--test-copy", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--test-copy")
+    mode.add_argument("--read-only", action="store_true")
     parser.add_argument("--reuse", action="store_true")
     options = parser.parse_args()
+    if options.read_only and options.reuse:
+        parser.error("--reuse only applies to --test-copy")
     try:
         asyncio.run(run(options.test_copy, options.reuse))
     finally:

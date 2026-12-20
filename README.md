@@ -2,7 +2,9 @@
 
 A Windows Python companion for Codex and Ableton Live 12.4. Listen to the stereo Arrangement, audition one musical change on a saved copy, then keep it or restore the earlier version. MIDI clips and devices stay editable in Live. The repository contains code and [listening notes](LISTENING.md). Music, recordings, local settings and decision files stay on the workstation.
 
-**Upgrading from Glass Steps**. Keep the existing `ableton_live` Codex entry, matched Remote Script, installation directory and reservations. The GitHub repository stays at `Alex-Roch/glass-steps`. Start a fresh Codex session after updating the Python files. The old `GLASS_STEPS_RUNS`, `GLASS_STEPS_LIBRARY` and `GLASS_STEPS_CACHE` settings still work. The corresponding `AMLL_` variables take priority. Leave old samples and racks in place. New imports and generated racks use AMLL folders.
+The repository is [Alex-Roch/AbletonMCPLiveListen](https://github.com/Alex-Roch/AbletonMCPLiveListen). The MCP server ID remains `ableton_live`. The examples use `%LOCALAPPDATA%\AbletonMCPLiveListen` for a permanent installation.
+
+**Upgrading from Glass Steps**. An existing installation can stay in its original directory. To migrate, place the checkout in the new folder, run `app\Setup.ps1` without surface flags to build its environment and update the paths in the existing Codex block. Keep the same remix directory and Remote Script. Preserve the matching `work\remote-owned.json` receipt for removal. Never move a virtual environment or rename sample folders inside Live projects. The old `GLASS_STEPS_RUNS`, `GLASS_STEPS_LIBRARY` and `GLASS_STEPS_CACHE` settings still work. The corresponding `AMLL_` variables take priority. Start a new Codex session and verify the open Set before writing.
 
 ## Fast start with an existing copy
 
@@ -16,9 +18,9 @@ Use absolute paths in the tool call. Registration checks the open Set, distinct 
 
 ## First session with Save As
 
-> Use ableton_live to remix the open Set. Check remix_status and inspect_set first. Reserve a copy, use Live Save As and verify its identity. Listen to eight bars in context. Find space for a short answering phrase on a stock instrument. Compare the actual A/B recordings in the mix and decide whether to keep it. Check the whole section again, save only the verified copy and tell me what you heard.
+> Use ableton_live to remix the open Set. Start with remix_status(overview=true). Reserve a copy, use Live Save As and verify its identity. Listen to eight bars in context. Find space for a short answering phrase on a stock instrument. Compare the actual A/B recordings in the mix and decide whether to keep it. Check the whole section again, save only the verified copy and tell me what you heard.
 
-1. Leave Live stopped with the source open. Use `remix_status` and `inspect_set(devices=true)`. Call `new_destination`. Save As in Live to the returned path, including the filename. Live can create its own Project directory under the reservation. Check `remix_status` again. Require the exact session and `protected=false`. Start a new reservation for each new version.
+1. Leave Live stopped with the source open. Use `remix_status(overview=true)`. Request `inspect_set(devices=true)` only if you need the device browser. Call `new_destination`. Save As in Live to the returned path, including the filename. Live can create its own Project directory under the reservation. Check `remix_status` again. Require the exact session and `protected=false`. Start a new reservation for each new version.
 2. `listen(session,bar=1,bars=8,pre=1,tail=0)` captures Main via Resampling. Use `hear` with the take ID immediately above the `audio` directory, at offsets 0, 4, 8 … seconds. Each reply carries up to four seconds of stereo PCM at 24 kHz. If the client presents only text, use a short manual attachment or report measurements only. No extra audio service or paid API adapter is enabled.
 3. Use one `try_*` operation. Each produces fresh A/B recordings, exact ranges, signal checks and a ticket. Use `hear` for both, including any relevant approach and landing. Use raw `range.wav` to judge dynamics. For tone, both `matched-A.wav` and `matched-B.wav` live in take B. These use equal RMS and preserve the raw levels separately.
 4. Submit `decision(session,ticket,choice,heard,confidence)`. Choose `keep`, `refine` or `revert`. The last two restore the earlier version. Replay ambiguous comparisons or retain A. A pending pair blocks further auditions. `rollback` can recover a verified edit while the same Set and object IDs are still live. Stay in the same open Set except when following the saved-version workflow below.
@@ -26,7 +28,11 @@ Use absolute paths in the tool call. Registration checks the open Set, distinct 
 
 ## Low-overhead sessions
 
-> Use my open verified fork exclusively. Check status once and resume from project_recap. Inspect the overview, then only the relevant tracks. Use the direct tools and reuse=true while the mix is stable. Hear the section, audition one change at a time, and keep a short brief for next time. Stop for my input if the copy identity is uncertain.
+> Use my open verified fork exclusively. Start with remix_status(overview=true) and resume from project_recap. Inspect only the relevant tracks. Use the direct tools and reuse=true while the mix is stable. Hear the section, audition one change at a time, and keep a short brief for next time. Stop if the copy identity is uncertain.
+
+- `remix_status(overview=true)` combines the copy check and the `inspect_set()` summary. Check `protected`, the Set path and pending tickets before proceeding. Skip the separate overview in this workflow.
+- For new MIDI phrases each note can be a four-value row `[pitch,start_time,duration,velocity]`. For example, `"notes":[[60,0,0.5,92],[67,0.75,0.25,78]]` plays C then G. Times use quarter notes relative to the clip. The original named fields still work. For edits to existing notes use the IDs and named changes from `clip_notes`.
+- `hear(session,ticket=...)` delivers the raw A and B audio from a completed pair in one call. Use `blocks=1` for up to four seconds each or `blocks=2` for up to eight. All A blocks precede all B blocks. Use the same `offset` in seconds for both. If A is already in context, request just B by take. Use single takes for matched audio or tails.
 
 - `inspect_set()` returns track indices, clip counts, beat spans, devices and outputs. For a single track request `track=5`. `clip_notes` and `device_parameters` return paged rows in the listed column order. Use `offset`, `limit` and a parameter name `query`. Request `detail=true` for the former full responses, including IDs. This also works on listens and trials. Full evidence stays on disk.
 - `project_recap(session,limit=5)` summarizes prior decisions, including capture times and the interval from audio delivery to decision. This interval includes tool overhead. Supply `brief` to persist up to 800 characters of musical direction, constraints and next steps. History is shared by the reservation's versions. Verify current state before acting on it.
@@ -37,10 +43,18 @@ Use absolute paths in the tool call. Registration checks the open Set, distinct 
 
 ### Performance benchmark
 
+For a read-only check on any open Set, close other bridge clients and run the following in PowerShell. It reports discovery size, status and overview time, Live requests and response size. This check does not record, edit or print project details.
+
+```powershell
+$root = Join-Path $env:LOCALAPPDATA 'AbletonMCPLiveListen'
+$env:AMLL_RUNS = Join-Path $env:USERPROFILE 'Documents\Ableton\Remix Copies'
+& "$root\work\upstream\.venv\Scripts\python.exe" -B "$root\app\benchmark.py" --read-only
+```
+
 Use only the disposable 120 BPM study copy with Study Rim at track 5 and Study Glass at track 8. Leave Live stopped and give the benchmark exclusive control. The command edits a rim note twice, captures audio and verifies each inverse. It leaves local evidence, recording media and Live history. Close other bridge clients first.
 
 ```powershell
-$root = Join-Path $env:LOCALAPPDATA 'GlassSteps'
+$root = Join-Path $env:LOCALAPPDATA 'AbletonMCPLiveListen'
 $env:AMLL_RUNS = Join-Path $env:USERPROFILE 'Documents\Ableton\Remix Copies'
 $python = Join-Path $root 'work\upstream\.venv\Scripts\python.exe'
 $session = Read-Host 'Verified study session ID'
@@ -51,7 +65,7 @@ Omit `--reuse` for fresh A on both trials. Totals cover the eight timed MCP hand
 
 ### Optional MRecorder batches
 
-Use `stream_sections` for several context checks on the same verified, stopped copy. For example, ask Codex to “Check remix_status and inspect_set, then use stream_sections for bars 2, 4, 6 and 8, one bar each with one bar of pre-roll. Hear each take and describe how the high answer changes. Leave the Set unsaved.” Use `listen` and the normal edit tools for single passages, A/B decisions and critical timing.
+Use `stream_sections` for several context checks on the same verified, stopped copy. For example, ask Codex to “Check remix_status(overview=true), then use stream_sections for bars 2, 4, 6 and 8, one bar each with one bar of pre-roll. Hear each take and describe how the high answer changes. Leave the Set unsaved.” Use `listen` and the normal edit tools for single passages, A/B decisions and critical timing.
 
 The optional path needs the tested MRecorder 17.07 VST3 at its default Windows location and the matching Live Core Library rack. [tap.py](app/tap.py) verifies both files by hash. No separate process, editor, audio driver, network stream or extra Python package is needed. An incompatible installation fails closed. Leave the bridge on resampling if either dependency is missing.
 

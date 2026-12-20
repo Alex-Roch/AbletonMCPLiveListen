@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 import companion as api
 import efficient as e
 from bridge import Bridge
@@ -142,3 +143,96 @@ def test_pagination(monkeypatch):
 
     assert page(offset=2, limit=1)["rows"][0][:2] == [2, 48]
     assert page(detail=True)["notes"] == notes
+
+
+def test_compact_midi_keeps_validation(monkeypatch):
+    async def trial(session, bar, bars, intent, **spec):
+        return {"notes": [n.model_dump() for n in spec["notes"]]}
+
+    monkeypatch.setattr(api, "new_edit", trial)
+
+    def run(notes):
+        args = dict(
+            track=3,
+            session="copy",
+            intent="reply",
+            name="Answer",
+            bar=1,
+            bars=1,
+            notes=notes,
+        )
+        return asyncio.run(api.app.call_tool("try_midi", args)).content[0].text
+
+    original = dict(pitch=60, start_time=0.25, duration=0.5, velocity=89)
+    row = [60, 0.25, 0.5, 89]
+    result = run([row])
+    assert result == run([original]) and "\n" not in result
+    assert json.loads(result)["notes"] == [original]
+    for bad in [
+        row[:3],
+        [False, 0, 1, 89],
+        [128, 0, 1, 89],
+        [60, 0, 0, 89],
+        [60, 0, 1, 0],
+    ]:
+        with pytest.raises(ToolError, match="validation"):
+            run([bad])
+
+
+def test_titles_and_constraints():
+    schema = {
+        "title": "Tool",
+        "properties": {
+            "title": {"title": "Title", "type": "string"},
+            "velocity": {"title": "Velocity", "minimum": 1},
+        },
+    }
+    stripped = e.input_schema(schema)
+    assert stripped == {
+        "properties": {"title": {"type": "string"}, "velocity": {"minimum": 1}}
+    }
+    assert schema["title"] == "Tool"
+
+
+def test_pair_and_single_take_identical(tmp_path, monkeypatch):
+    import soundfile as sf
+    import numpy as np
+
+    monkeypatch.setattr(api, "RUNS", tmp_path)
+    session, ticket = "a" * 32, "b" * 32
+    root = tmp_path / session / "evidence"
+    pair = dict(ticket=ticket)
+    singles = []
+    for k, gain in [("a", 0.05), ("b", 0.1)]:
+        folder = root / (k * 32) / "audio"
+        folder.mkdir(parents=True)
+        (folder / "quality.json").write_text("{}")
+        sf.write(folder / "range.wav", np.ones((120000, 2)) * gain, 24000)
+        pair[k] = dict(directory=str(folder))
+        singles.extend(asyncio.run(api.hear(session, k * 32, blocks=2)))
+    (root / (ticket + "-pair.json")).write_text(json.dumps(pair))
+    args = dict(session=session, ticket=ticket, blocks=2)
+    assert asyncio.run(api.app.call_tool("hear", args)).content == singles
+    assert len(singles) == 4 and singles[0] != singles[2]
+    for extra in (dict(blocks=3), dict(take="a" * 32), dict(file="matched-B.wav")):
+        with pytest.raises(RuntimeError):
+            asyncio.run(api.hear(**(args | extra)))
+
+
+def test_combined_fingerprints_and_single_track(tmp_path):
+    from bridge import stable
+
+    with simulated(tmp_path / "sim") as (b, _):
+        ids = asyncio.run(build(b, tmp_path / "samples"))
+        i = ids["Rim"]
+        assert stable(b.inspect(track=i)) == stable(b.inspect()["tracks"][i])
+        row = b.notes(i, 0)
+        for note_id in [None, row["notes"][0]["note_id"]]:
+            target = row["clip"]["$id"], note_id
+            masked, full = b.fingerprint(target, include_full=True)
+            assert full == b.fingerprint() and masked == b.fingerprint(target)
+            ticket = b.change(i, 0, note_id, True)
+            new_mask, new_full = b.fingerprint(target, include_full=True)
+            assert new_mask == masked and new_full != full
+            b.revert(ticket)
+            assert full == b.fingerprint()

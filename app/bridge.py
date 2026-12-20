@@ -215,8 +215,21 @@ class Bridge:
     def read_many(self, requests):
         """Bound each main-thread batch. No writes or arbitrary methods."""
         out = []
-        for i in range(0, len(requests), 16):
-            chunk = requests[i : i + 16]
+        # Keep large note/parameter replies bounded. Small property reads can
+        # share a tick instead of paying for another trip to Live.
+        i = 0
+        while i < len(requests):
+            end = i
+            budget = 32
+            while end < len(requests):
+                path, fields = requests[end]
+                cost = 2 if not fields or path.endswith(" parameters") else 1
+                if cost > budget:
+                    break
+                budget -= cost
+                end += 1
+            chunk = requests[i:end]
+            i = end
             commands = [
                 dict(type="lom_get", params=dict(path=p, properties=fields.split()))
                 if fields
@@ -261,10 +274,16 @@ class Bridge:
         for (obj, key, _, _), value in zip(jobs, rows, strict=True):
             obj[key] = value
 
-    def inspect(self):
-        state = self.state()
+    def inspect(self, track=None):
+        if track is None:
+            state = self.state()
+            owners = state["tracks"] + state["returns"] + [state["main"]]
+        else:
+            require(track >= 0, "Use a nonnegative track index")
+            owners = [self.get(f"live_set tracks {track}", TRACK)]
+            state = {"tracks": owners}
         jobs = []
-        for t in state["tracks"] + state["returns"] + [state["main"]]:
+        for i, t in enumerate(owners):
             p = "id " + str(t["$id"])
             jobs.extend(
                 [
@@ -272,14 +291,16 @@ class Bridge:
                     (t, "sends", p + " mixer_device sends", "name value"),
                 ]
             )
-            if t in state["tracks"]:
+            if i < len(state["tracks"]):
                 t["clips"] = []
                 if t.get("is_foldable") is not True:
                     jobs.append((t, "clips", p + " arrangement_clips", CLIP))
         self.populate(jobs)
-        return state
+        return state if track is None else owners[0]
 
-    def fingerprint(self, target=None, *, expected_view=None, configuring=None):
+    def fingerprint(
+        self, target=None, *, expected_view=None, configuring=None, include_full=False
+    ):
         """Hash visible state. Opaque plug-in state still needs an exclusive pass."""
         state = self.inspect()
         if expected_view is not None:
@@ -305,8 +326,6 @@ class Bridge:
                     )
             for c in t.get("clips", []):
                 path = "id " + str(c["$id"])
-                if target == (c["$id"], None):
-                    c.pop("muted", None)
                 if c["is_midi_clip"] is True:
                     jobs.append((c, "notes", path, None))
                 else:
@@ -327,28 +346,35 @@ class Bridge:
             for clip in track.get("clips", [])
             if clip.get("source", {}).get("warping") is True
         ]
-        if maps:
-            self.populate(maps)
         from samplers import fingerprint_samples
 
-        fingerprint_samples(self, state["tracks"])
+        fingerprint_samples(self, state["tracks"], maps)
         self.random_notes = any(
             n.get("probability", 1) != 1 or n.get("velocity_deviation", 0) != 0
             for t in state["tracks"]
             for c in t["clips"]
             for n in c.get("notes", [])
         )
+        # The cache key must include the mute. The independent guard omits
+        # just that target, so it can detect other changes during the trial.
+        full = digest(stable(state)) if include_full else None
         if target:
             for t in state["tracks"]:
                 for c in t["clips"]:
+                    if target == (c["$id"], None):
+                        c.pop("muted", None)
                     for n in c.get("notes", []):
                         if target == (c["$id"], n.get("note_id")):
                             n.pop("mute", None)
-        return digest(stable(state))
+        stamp = digest(stable(state))
+        return (stamp, full) if include_full else stamp
 
     def notes(self, track, clip, whole=False):
-        t = self.get(f"live_set tracks {track}", "name")
-        c = self.get(f"id {t['$id']} arrangement_clips {clip}", CLIP)
+        require(track >= 0 and clip >= 0, "Use nonnegative track and clip indices")
+        path = f"live_set tracks {track}"
+        t, c = self.read_many(
+            [(path, "name"), (f"{path} arrangement_clips {clip}", CLIP)]
+        )
         require(c.get("is_recording") is False, "Recording or unverified clip")
         if whole and c["is_midi_clip"] is False:
             src = self.get(
@@ -450,19 +476,17 @@ class Bridge:
                 "State changed during capture. Inspect " + name,
             )
         wanted = before["view"]["selected_track"]
-        current = self.get("live_set view", "selected_track")["selected_track"]
+        current = now["view"]["selected_track"]
+        view = now["view"]
         if current != wanted and isinstance(wanted, dict) and isinstance(current, dict):
             extended_tools.select_again(
                 current["$id"], wanted["$id"], extended_tools.batch
             )
+            view = self.get("live_set view", VIEW)
         # Selecting a different track can clear detail_clip. Restore it last.
         for k in ("selected_scene", "highlighted_clip_slot", "detail_clip"):
             val = before["view"][k]
-            if (
-                isinstance(val, dict)
-                and "$id" in val
-                and val != self.get("live_set view", k)[k]
-            ):
+            if isinstance(val, dict) and "$id" in val and val != view[k]:
                 self.send_command(
                     "lom_set",
                     dict(
@@ -471,6 +495,7 @@ class Bridge:
                         value=extended_tools.ref("id " + str(val["$id"])),
                     ),
                 )
+                view = self.get("live_set view", VIEW)
         now = self.state()
         for key in ("current_song_time", "start_time"):
             if abs(before["song"][key] - now["song"][key]) < 0.001:
