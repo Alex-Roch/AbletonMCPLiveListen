@@ -243,6 +243,7 @@ def test_stdio():
                     "serum_profile",
                     "serum_tables",
                     "serum_samples",
+                    "serum_import",
                     "serum_synthesize",
                     "serum_design",
                     "try_preset",

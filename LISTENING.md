@@ -1,5 +1,20 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## External recordings and modulation on parallel Serum effects
+
+Live 12.4 Suite, Serum 2.0.23, 132 BPM study copy. I heard the opening eight bars (02e1b8b9) and wanted a pickup into bar 5 that left space for the rim and glass replies. I used two locally synthesized external stereo AIFFs at 48 kHz. Each comparison used identical MIDI within the pair, bars 3–4 with a bar of pre-roll. I heard all twelve takes through native audio. Times after capture include tool overhead from the last audio delivery to the decision.
+
+| Edit | A / B take IDs | Capture seconds A / B | B minus A | Decision seconds | Listening decision |
+|---|---|---|---|---|---|
+| Two delays at 110 and 340 ms, velocity to bus 2 wet only | a15fc660 / 201a9966 | 7.058 / 7.054 | −0.100 dB | 13.853 | Revert, high. A late echo behind the rim competed with the upper reply. |
+| First 800 ms of a C4 tine as a sample vs 32-frame harmonic table | 55bcf780 / 320a2e74 | 7.031 / 7.059 | +0.724 dB | 13.974 | Refine, high. The mallet attack in A fell away. B sustained like a reed over the reply. |
+| Same import through granular vs spectral | 23d86bcc / dca29ae6 | 7.074 / 6.927 | +2.925 dB | 10.362 | Revert, high. A almost disappeared. B sounded like a much louder hollow knock at these levels. |
+| Single sample vs C4 and G3 multisample | 644da50a / 370c3ad1 | 7.106 / 7.038 | +1.721 dB | 17.870 | Refine, high. Rounder lower pair, but the phrase dominated the rim. Shorten the line. |
+| Two strokes in bar 4, static returns vs velocity to hall decay and LFO 1 to chorus wet | fb55cdca / 66b1fb35 | 7.157 / 7.122 | −0.003 dB | 14.210 | Refine, low. The placement worked. I could not reliably distinguish the tails. |
+| Repeat at master 0.30 with decay modulation 36, chorus modulation 58, sends 68/52 | 51450952 / 4fb479fb | 7.039 / 7.294 | +0.004 dB | 14.851 | Keep, medium. Replayed B then A. A faint wash in B connected the two strokes without adding a distinct echo. |
+
+All pairs aligned at zero frames with no full-scale samples. Level differences are for the mix. Raw-level engine comparisons include differences in gain. The upstream reader hit transient Windows file-open errors. AMLL recovered the finalized recordings. Rollback verified for the first five pairs. On the eight-bar follow-up (9b974c22, 16.376 s capture, peak 0.381), the pickup left the next reed entrance clear. Saved track 19 (zero-based) matched Tine Trail on 51 controls with no reported module differences. The original Set hash was unchanged.
+
 ## Custom table, sampled engines and parallel routing
 
 Live 12.4 Suite, Serum 2.0.23, 132 BPM study copy. I heard 7b53bae7 before the edits. Preserve the gaps around the rim and upper glass replies. All ten pairs reached the model as audio, using identical MIDI within each pair, with one bar of pre-roll. The timing column after capture shows seconds from last audio delivery to decision, including tool overhead.

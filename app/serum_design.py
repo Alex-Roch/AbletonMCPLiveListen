@@ -360,7 +360,7 @@ def profile(b, key, saved_track=None, modules=False):
     tempo = b.song()["tempo"]
     return dict(
         build=build,
-        **(dict(modules=sm.describe(tree), guide=sm.guide()) if modules else {}),
+        **(dict(modules=sm.describe(tree), guide=sm.guide(tree)) if modules else {}),
         preset=entry or ("saved state" if saved else "Init"),
         saved=saved,
         author=meta.get("presetAuthor", ""),

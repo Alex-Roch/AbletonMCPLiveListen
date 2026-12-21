@@ -155,7 +155,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 55-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 24 tools covering copy protection, composition, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 56-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 24 tools covering copy protection, composition, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 
@@ -369,8 +369,35 @@ For a second variation, place a mild chorus above 1,200 Hz on main, send oscilla
 
 - Send values are native 0–100 settings from `a`, `b`, `c`, `filter1` or `filter2`. Set an individual send to zero to silence it. Unspecified sends and existing dry routing remain in place. For a return effect, start fully wet and adjust the send. A low setting can be nearly inaudible.
 - Each chain accepts ordered effects followed by one optional split. Use `lh` for low/high, `lmh` for low/mid/high or `ms` for mid/side. Provide an array of effect lists in that order. An empty list passes that branch through. Use one crossover for two bands, two ascending crossovers for three bands and none for mid/side. The allowed range is 50–16,000 Hz. No nesting. The limit of eight entries per chain includes the splitter and every branch effect.
-- Use `replace_fx` on main or `replace` within a bus to rebuild its chain. These operations reject existing FX modulation and host proxy mappings. A split chain requires explicit replacement to change its structure. Send-only adjustments are allowed. Matrix targets such as `fx1_wet` are limited to serial main-only layouts.
+- Use `replace_fx` on main or `replace` within a bus to rebuild its chain. Remove routes targeting that rack first. Host proxy mappings can also block replacement. Send-only adjustments preserve the chain.
+- Inspect `guide.targets` with `serum_profile(key=...,modules=true)`. Matrix names use one-based positions in the final chain. Main starts at `fx1_`, parallel returns at `bus1_fx1_` and `bus2_fx1_`. Count the splitter itself, then each effect in branch order. For example, a splitter followed by a delay on bus 2 exposes `bus2_fx2_feedback`. Empty branches take no slots.
+- Delay supports wet, feedback and left/right times. Hall supports wet, size and decay. Chorus supports wet, feedback and rate. Distortion supports wet and drive. EQ supports low/high frequencies and gains. These are effect controls inside Serum. The send amounts remain static.
 - For a saved patch, check `saved.module_differences` with both the key and saved track. Readback covers sample references and engine settings, sends, main and bus effect order, splitter counts and crossovers. Inspect the native values as well as listening for unwanted effects.
+
+#### Import external recordings
+
+Call `serum_import(session,path,name,mode,oscillator="a",in_seconds=0,out_seconds=0.8)` on a stopped, verified copy. Supply an absolute local path, a short title and an oscillator from a to c. Use a mono or stereo WAV, FLAC, AIFF, OGG or MP3 up to 128 MiB at 8–192 kHz. Select 16 frames to 30 seconds. Times round to source frames and the end is exclusive. Omit the end for the remainder of the file. The result includes the source hash and frame range, conversion details, a library key and the `modules` object for `serum_design`. Importing alone does not change the Set. Enable B or C explicitly if needed.
+
+- `sample`, `granular` and `spectral` share the same 24-bit FLAC under `Samples/AMLL`. The importer retains the rate within 22.05–96 kHz when the region fits, otherwise converts to 48 kHz. It pads short hits to 2,048 frames and attenuates peaks at or above full scale. Check `conversion` and audition at a conservative level. These modes do not infer pitch or retune the recording.
+- `wavetable` writes a mono float WAV to `Tables/AMLL`. Set `cycles` to 1–256. For a pitched recording use `method="harmonics"` with a known MIDI `root_note` (12–108, default 60) and at least eight periods. It samples the changing harmonic balance, aligns phases and normalizes each frame. For an existing periodic waveform use `method="cycles"` and trim to an exact multiple of the cycle count with at least 16 samples per cycle. This resizes each period to 2,048 samples. Try moving WT position through the result.
+- `multisample` maps the selected audio to `root_note` and optionally takes `additional_zones` mapping up to 15 other imported FLAC keys to unique MIDI roots (0–127). For example, import G3 as a sample, then import C4 as a multisample with `root_note=60` and `additional_zones={g3["key"]:55}`. Keys split halfway between roots. Use a fresh voice. AMLL creates and verifies its own SFZ and audio under `Multisamples/AMLL`. Arbitrary SFZ scripts are unsupported.
+
+Keep the generated files with the Serum library for recall. Each AMLL asset directory has a 128 MiB budget. Original files are read-only. Undoing a trial leaves these shared assets intact.
+
+For the two-note pickup in the listening log, import the first 0.8 seconds of a C4 tine as `sample`. Use its returned `modules` with `changes={"master":0.3,"osc_a_level":0.63,"env1_release":0.1}`. Add the following buses to the reference patch. Add the matrix only to the variation and compare them with identical notes.
+
+```json
+{
+  "buses":[
+    {"bus":1,"sends":{"a":68},"effects":[{"kind":"hall","params":{"wet":100,"decay":8,"size":32}}]},
+    {"bus":2,"sends":{"a":52},"effects":[{"kind":"chorus","params":{"wet":14,"depth":0.29}}]}
+  ],
+  "matrix":[
+    {"source":"velocity","target":"bus1_fx1_decay","amount":36},
+    {"source":"lfo1","target":"bus2_fx1_wet","amount":58}
+  ]
+}
+```
 
 #### Why this approach
 

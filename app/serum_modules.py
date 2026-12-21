@@ -273,17 +273,43 @@ def set_shape(tree, shape):
     module["plainParams"] = plain
 
 
+# Native destination IDs observed in Windows Serum 2.0.23 patches.
+FX_MOD = {
+    "FXDelay": dict(
+        wet=("Wet", 1),
+        feedback=("Feedback", 9),
+        time_l=("TimeL", 6),
+        time_r=("TimeR", 7),
+    ),
+    "FXReverb": dict(wet=("Wet", 1), size=("Size", 2), decay=("Delay", 3)),
+    "FXDistortion": dict(wet=("Wet", 1), drive=("Drive", 2)),
+    "FXChorus": dict(wet=("Wet", 1), feedback=("Feedback", 7), rate=("Rate", 3)),
+    "FXEQ": dict(
+        low_hz=("Freq1", 1),
+        high_hz=("Freq2", 2),
+        low_db=("Gain1", 5),
+        high_db=("Gain2", 6),
+    ),
+}
+
+
 def targets_for(tree):
     targets = dict(TARGETS)
-    chain = tree.get("FXRack0", {}).get("FX", [])
-    if any(f["type"] >= 13 for f in chain) or any(
-        tree.get(f"FXRack{i}", {}).get("FX") for i in (1, 2)
-    ):
-        return targets
-    for i, entry in enumerate(chain[:8]):
-        for kind, (_, module, _) in FX.items():
-            if module in entry and kind != "eq":
-                targets[f"fx{i + 1}_wet"] = (module, i, "kParamWet", 1)
+    for rack in range(3):
+        prefix = f"bus{rack}_" if rack else ""
+        chain = tree.get(f"FXRack{rack}", {}).get("FX", [])
+        # Splitter headers occupy an index in the flat chain too.
+        for i, entry in enumerate(chain[:8]):
+            for num, module, _ in FX.values():
+                if entry.get("type") != num or module not in entry:
+                    continue
+                for key, (field, pid) in FX_MOD[module].items():
+                    targets[f"{prefix}fx{i + 1}_{key}"] = (
+                        module,
+                        rack * 100 + i,
+                        "kParam" + field,
+                        pid,
+                    )
     return targets
 
 
@@ -381,6 +407,10 @@ def chain_edit(tree, index, effects, split, replace):
             not any(
                 k.startswith("ModSlot")
                 and v.get("destModuleTypeString", "").startswith("FX")
+                and (
+                    not isinstance(v.get("destModuleID"), int)
+                    or v["destModuleID"] // 100 == index
+                )
                 for k, v in tree.items()
             ),
             "Remove dependent FX routes before replacement",
@@ -460,18 +490,18 @@ def apply(tree, plan, sample_hashes=None):
     return hashes
 
 
-def guide():
+def guide(tree=None):
     return dict(
         sources=list(SOURCES),
-        engines="a/b/c: kind granular or spectral, sample from serum_samples, params include scan 0..100 and start 0..99.",
+        engines="a/b/c: sample, granular, spectral or generated multisample. Use serum_import. scan 0..100 and start 0..99 except multisample.",
         engine_ranges={
             k: {n: list(bounds[1:]) for n, bounds in v.items()}
             for k, v in assets.CONTROLS.items()
         },
         buses="bus 1 or 2, sends from a/b/c/filter1/filter2 in 0..100. Effects append unless replace=true.",
         split="lh: low/high; lmh: low/mid/high; ms: mid/side. One effects list per branch, hz array with 1/2/0 crossovers respectively.",
-        targets=list(TARGETS),
-        matrix="Append or replace explicit slot 1..64. amount -100..100. remove_routes takes slot numbers. fx1_wet through fx8_wet address supported main effects by chain position except EQ.",
+        targets=list(targets_for(tree or {})),
+        matrix="Append or replace slot 1..64, amount -100..100. remove_routes takes slot numbers. fx1_wet, bus1_fx2_feedback etc use one-based chain positions including splitters. Inspect targets for this patch.",
         lfos="lfo 1..10. points [phase,level,optional curvature] all 0..1. Strictly increasing phase 0 through 1. Linear curvature .5.",
         tables="a/b/c to exact serum_tables key. Set osc_a_wt_pos etc separately.",
         effects="Append to main or replace_fx=true. Params use native units. Require wet except EQ, seconds for delay.",
@@ -484,7 +514,7 @@ def guide():
 
 def describe(tree):
     sources = {v: k for k, v in SOURCES.items()}
-    targets = {v[:3]: k for k, v in targets_for(tree).items()}
+    targets = {v: k for k, v in targets_for(tree).items()}
     summary = dict(
         matrix={},
         lfos={},
@@ -511,7 +541,9 @@ def describe(tree):
         summary["matrix"][str(i + 1)] = dict(
             source=sources.get(source, source),
             aux=sources.get(aux, aux) or None,
-            target=targets.get(dest, f"{dest[0]}{dest[1]}.{dest[2]}"),
+            target=targets.get(
+                (*dest, row.get("destModuleParamID")), f"{dest[0]}{dest[1]}.{dest[2]}"
+            ),
             amount=p.get("kParamAmount", 0),
             bipolar=bool(p.get("kParamBipolar", 0)),
         )
@@ -614,4 +646,5 @@ def verify_tables(b, entry):
                 table_info(key)["sha256"] == digest, "Wavetable changed since design"
             )
         for key, digest in receipt.get("sample_hashes", {}).items():
-            require(assets.sample_info(key)[1] == digest, "Sample changed since design")
+            read = assets.multisample if key.endswith(".sfz") else assets.sample_info
+            require(read(key)[1] == digest, "Sample changed since design")

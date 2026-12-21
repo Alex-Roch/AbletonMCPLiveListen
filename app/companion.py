@@ -40,6 +40,7 @@ import plugins
 import presets
 import serum_design as serum
 import serum_modules
+import serum_import as serum_io
 import efficient
 import retention
 import tap
@@ -902,8 +903,44 @@ async def preset_search(
 
 
 @app.tool()
+async def serum_import(
+    session: str,
+    path: str,
+    name: str,
+    mode: serum_io.Mode,
+    oscillator: Literal["a", "b", "c"] = "a",
+    in_seconds: float = 0.0,
+    out_seconds: float | None = None,
+    method: serum_io.Method = "harmonics",
+    cycles: int = 64,
+    root_note: int = 60,
+    additional_zones: dict[str, int] | None = None,
+) -> dict:
+    """Copy local WAV/FLAC/AIFF/MP3/OGG region to Serum. Use returned modules in serum_design. Wavetable only: harmonics needs MIDI root_note, cycles slices equal periods."""
+    async with lock:
+        b = bind(live(), session)
+        require(
+            not pending(b) and serum.version() == "2.0.23",
+            "Finish pending audition and use Serum 2.0.23",
+        )
+        return serum_io.ingest(
+            b,
+            path,
+            name,
+            mode,
+            oscillator,
+            in_seconds,
+            out_seconds,
+            method,
+            cycles,
+            root_note,
+            additional_zones,
+        )
+
+
+@app.tool()
 async def serum_samples(query: str = "", limit: int = 12) -> dict:
-    """List local Serum sample keys suitable for granular and spectral engines."""
+    """List local Serum keys for sample, granular and spectral engines."""
     return dict(samples=serum_modules.assets.search(query, limit))
 
 
