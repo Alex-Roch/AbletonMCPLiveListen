@@ -5,6 +5,8 @@
 .ruff_cache/
 .env*
 *.als
+*.SerumPreset
+*.adg
 *.asd
 *.wav
 *.aif*

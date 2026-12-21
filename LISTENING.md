@@ -1,5 +1,18 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Serum 2 sound design
+
+Live 12.4 Suite, Serum 2.0.23 VST3 and the protected 132 BPM study copy on Windows. I heard the opening eight bars as native audio on b4a99d33. Preserve the high glass motif and the space around the rim. For each pair AMLL played the same four MIDI notes on two separate racks through the mix. Both takes reached the model. Times below separate capture from the interval between the last audio delivery and the decision, which includes tool overhead.
+
+| Bars and comparison | A / B take IDs | Capture seconds A / B | B minus A | Decision seconds | Decision |
+|---|---|---|---|---|---|
+| 1–2, original three-voice reed, release 1.25 s vs 105 ms | d21c497d / ff21dbdf | 4.990 / 4.831 | −0.022 dB | 9.441 | Refine, low confidence. A faint buzz lingered on A but both voices were too buried to choose. Verified rollback. |
+| 1–2, same release test, both master values raised from 0.29 to 0.5 | dc140ec7 / 060a1a62 | 4.759 / 4.860 | −0.063 dB | 8.139 | Keep B, medium confidence. A ran into the high replies in bar two. B bounced twice and left the last rim clear. |
+| 3–4, factory Droplet Vibes vs a copy with GLASS at 100, one bar of pre-roll | 767880d9 / 685aa2da | 6.626 / 6.485 | +0.012 dB | 9.445 | Revert, medium confidence. B added a metallic ping to the second pair that competed with the higher bell. Verified removal of the trial. |
+| 5–6, fresh Codex client, Reed Flicker vs filter cutoff 0.63 → 0.92, one bar of pre-roll | 07695ed7 / 9339fc76 | 6.636 / 6.564 | −0.008 dB | 7.077 | Revert, high confidence. The second pair on B sounded brassy and drew attention away from the upper ping. Verified rollback left the space open. |
+
+All pairs measured zero lag and zero full-scale samples. The upstream reader reported transient Windows file-open errors. AMLL recovered the finished recordings and delivered audio for every comparison. The final eight bars on 60bc2244 took 15.748 s to capture. The new opening replies dropped out cleanly after bar two. The saved copy retained the editable Reed Flicker rack and MIDI on track index 16. All 52 comparable control values agreed with the patch. Comparing the saved sound with its long-release parent identified only the release difference. This comparison includes default values. The source Set and the library preset passed checksum checks.
+
 ## Nested group, frozen and Session duplication
 
 Live 12.4 Suite on Windows, disposable 16-track derivative of the 132 BPM study. Live's UI was used to create the fixture with two group levels and a frozen Operator. All duplication and rollback used the programmatic bridge. The fixture included one Session audio clip and two Session MIDI clips.

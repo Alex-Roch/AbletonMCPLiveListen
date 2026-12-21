@@ -240,6 +240,8 @@ def test_stdio():
                     "plugin_search",
                     "register_copy",
                     "preset_search",
+                    "serum_profile",
+                    "serum_design",
                     "try_preset",
                     "complete_preset",
                     "try_plugin",

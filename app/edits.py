@@ -478,6 +478,33 @@ def resolve(b, tx, choice):
         return restore(b, tx)
 
 
+async def serum_reference(b, target, bar, bars, ticket):
+    """Render A on an owned track. Remove it before B, even on cancellation."""
+    entry = target["spec"]["reference"]
+    rack = await presets.serum_rack.prepare(
+        b, presets.serum_path(entry["key"], b.expected.parent), entry
+    )
+    spec = dict(target["spec"], preset=rack, instrument=entry["name"])
+    del spec["reference"]
+    tx = dict(target, spec=spec)
+    check_copy(b.song(), b.expected)
+    require(b.fingerprint() == tx["initial"], "Set changed before Serum comparison")
+    b.mix_cache = b.candidate = None
+    try:
+        apply(b, tx)
+        with upstream.playhead_put_back(), upstream.arms_put_back():
+            track = await presets.load_live(b, tx)
+            write_phrase(b, tx, track)
+        tx["after"] = readback(b, tx)
+        tx["state"] = b.fingerprint(expected_view=tx["view"])
+        save(b.folder / (ticket + "-reference.json"), tx)
+        return await b.capture(bar, bars, 1, 0, restore_view=tx["view"])
+    finally:
+        if "owned" in tx:
+            with anyio.CancelScope(shield=True):
+                restore(b, tx)
+
+
 async def audition_edit(b, spec, bar, bars, intent):
     s = b.song()
     check_copy(s, b.expected)
@@ -499,9 +526,12 @@ async def audition_edit(b, spec, bar, bars, intent):
     if spec.get("preset", {}).get("source") == "serum" and "plugin" not in spec:
         entry = spec["preset"]
         spec["preset"] = await presets.serum_rack.prepare(
-            b, presets.serum_path(entry["key"]), entry
+            b, presets.serum_path(entry["key"], b.expected.parent), entry
         )
-    a = await efficient.baseline(b, bar, bars, 1, 0, tx["initial"])
+    if "reference" in spec:
+        a = await serum_reference(b, tx, bar, bars, ticket)
+    else:
+        a = await efficient.baseline(b, bar, bars, 1, 0, tx["initial"])
     require(
         b.fingerprint() == tx["initial"] and prepare(b, spec, span) == tx["before"],
         "Baseline changed",

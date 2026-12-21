@@ -38,6 +38,7 @@ import track_ops
 import note_edits
 import plugins
 import presets
+import serum_design as serum
 import efficient
 import retention
 import tap
@@ -899,6 +900,31 @@ async def preset_search(
         )
 
 
+@app.tool()
+async def serum_profile(
+    session: str, key: str | None = None, saved_track: int | None = None
+) -> dict:
+    """Read Serum 2 controls, units, SHA and session listening history for Init or a preset key. saved_track reads a clean Set's stored controls or checks them against key."""
+    async with lock:
+        return serum.profile(bind(live(), session), key, saved_track)
+
+
+@app.tool()
+async def serum_design(
+    session: str,
+    name: str,
+    intent: str,
+    changes: dict[str, float],
+    key: str | None = None,
+    base_sha256: str | None = None,
+) -> dict:
+    """Write an immutable local Serum 2 patch from Init or a parent key + base_sha256. Use serum_profile units. Audition with try_preset."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish previous audition")
+        return serum.design(b, name, intent, changes, key, base_sha256)
+
+
 @efficient.audition_tool(app)
 async def try_preset(
     session: str,
@@ -911,8 +937,9 @@ async def try_preset(
     intent: str,
     clip_name: str = "Answer",
     editor: bool = False,
+    compare_key: str | None = None,
 ) -> dict:
-    """Audition a Live or Serum 2 sound with MIDI on a new track. Serum generates a local project Rack. For unsupported patches use editor=true then complete_preset."""
+    """New MIDI track. Serum compare_key plays A on identical MIDI before B. Keep adds B only, refine/revert removes both. For unsupported library patches use editor=true then complete_preset."""
     async with lock:
         b = bind(live(), session)
         require(not pending(b) and notes, "Finish previous audition and supply notes")
@@ -922,13 +949,26 @@ async def try_preset(
             notes=[n.model_dump() for n in notes],
             configure=False,
         )
+        require(
+            compare_key is None
+            or (source == "serum" and not editor and compare_key != key),
+            "Compare two distinct Serum rack keys",
+        )
         if source == "live":
             entry, _ = await presets.exact(b, name, key)
             spec.update(instrument=name, preset=entry)
         else:
             require(source == "serum", "Choose live or serum")
-            entry = presets.serum_info(key)
+            entry = presets.serum_info(key, b.expected.parent)
             require(entry["name"] == name, "Check Serum preset name")
+            if key.startswith(presets.PROJECT) or compare_key is not None:
+                require(not editor, "Use rack mode for project patches")
+                spec["serum_build"] = serum.version()
+            if compare_key is not None:
+                spec["reference"] = presets.serum_info(compare_key, b.expected.parent)
+                require(
+                    spec["reference"]["sha256"] != entry["sha256"], "Identical patches"
+                )
             if editor:
                 info, _ = await plugins.exact(b, "Serum 2", presets.SERUM)
                 spec.update(

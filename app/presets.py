@@ -78,7 +78,28 @@ async def search(b, source, query, limit=12, tag=None):
     return matches
 
 
-def serum_path(key):
+PROJECT = "@project/"
+PATCHES = "AMLL Serum"
+
+
+def serum_path(key, project=None):
+    if key.startswith(PROJECT):
+        import re
+
+        leaf = key[len(PROJECT) :]
+        require(
+            project is not None
+            and re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9 -]{0,31} [0-9a-f]{16}\.SerumPreset", leaf
+            ),
+            "Invalid project preset",
+        )
+        path = project / PATCHES / leaf
+        require(
+            path.resolve() == path and path.is_file() and path.stat().st_nlink == 1,
+            "Missing or linked patch",
+        )
+        return path
     require(
         key and not Path(key).anchor and ":" not in key and ".." not in Path(key).parts,
         "Expected a relative library key",
@@ -95,12 +116,17 @@ def serum_path(key):
     return path
 
 
-def serum_info(key):
-    path = serum_path(key)
+def serum_info(key, project=None):
+    path = serum_path(key, project)
     with path.open("rb") as f:
         require(f.read(9) == b"XferJson\x00", "Unrecognized Serum file")
         f.seek(0)
         digest = hashlib.file_digest(f, "sha256").hexdigest()
+    if key.startswith(PROJECT):
+        require(
+            path.stem.endswith(" " + digest[:16]),
+            "Edited project preset. Use a fresh version.",
+        )
     return dict(name=path.stem, key=key, source="serum", sha256=digest)
 
 
@@ -132,7 +158,7 @@ async def load_live(b, tx):
     if "rack" in entry:
         found = entry
         require(
-            serum_info(entry["key"])["sha256"] == entry["sha256"],
+            serum_info(entry["key"], b.expected.parent)["sha256"] == entry["sha256"],
             "Serum preset changed",
         )
         item = await serum_rack.resolve(b, entry)
