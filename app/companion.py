@@ -902,6 +902,29 @@ async def preset_search(
 
 
 @app.tool()
+async def serum_samples(query: str = "", limit: int = 12) -> dict:
+    """List local Serum sample keys suitable for granular and spectral engines."""
+    return dict(samples=serum_modules.assets.search(query, limit))
+
+
+@app.tool()
+async def serum_synthesize(
+    session: str,
+    name: str,
+    frames: list[serum_modules.assets.Spectrum],
+    cycles: int = 64,
+) -> dict:
+    """Create a local Tables/AMLL wavetable. Supply spectra of 1–64 signed harmonic amplitudes and optional phases in turns. Use its key in modules.tables."""
+    async with lock:
+        b = bind(live(), session)
+        require(
+            not pending(b) and serum.version() == "2.0.23",
+            "Finish pending audition and use Serum 2.0.23",
+        )
+        return serum_modules.assets.synthesize(b, name, frames, cycles)
+
+
+@app.tool()
 async def serum_tables(query: str = "", limit: int = 12) -> dict:
     """Find supported Serum wavetable WAVs by path substring. Use exact keys in serum_design modules.tables."""
     return dict(tables=serum_modules.search(query, limit))

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import soundfile as sf
 import numpy as np
 import presets
+import serum_assets as assets
 from listening import require
 
 
@@ -38,7 +39,24 @@ class Effect(Input):
     params: dict[str, float]
 
 
+class Split(Input):
+    mode: Literal["lh", "lmh", "ms"]
+    hz: list[float] = Field(default_factory=list, max_length=2)
+    branches: list[list[Effect]] = Field(min_length=2, max_length=3)
+
+
+class Bus(Input):
+    bus: Literal[1, 2]
+    sends: dict[Literal["a", "b", "c", "filter1", "filter2"], float]
+    effects: list[Effect] = Field(default_factory=list, max_length=8)
+    split: Split | None = None
+    replace: bool = False
+
+
 class Modules(Input):
+    engines: dict[Literal["a", "b", "c"], assets.Engine] = Field(default_factory=dict)
+    buses: list[Bus] = Field(default_factory=list, max_length=2)
+    split: Split | None = None
     tables: dict[Literal["a", "b", "c"], str] = Field(default_factory=dict)
     lfos: list[Shape] = Field(default_factory=list, max_length=10)
     matrix: list[Route] = Field(default_factory=list, max_length=64)
@@ -132,6 +150,11 @@ def table_info(key):
         "Choose a local Serum wavetable",
     )
     raw = p.read_bytes()
+    if key.startswith("AMLL/"):
+        require(
+            p.stem.endswith(" " + presets.serum_rack.sha(raw)[:16]),
+            "Changed generated wavetable",
+        )
     with sf.SoundFile(BytesIO(raw)) as f:
         require(
             f.format == "WAV"
@@ -337,7 +360,86 @@ def effect(e):
     return entry
 
 
-def apply(tree, plan):
+SENDS = {"a": 0, "b": 1, "c": 2, "filter1": 5, "filter2": 6}
+SPLITS = {
+    "lh": (13, "FXSplit", 2, 1),
+    "lmh": (14, "FXSplit3", 3, 2),
+    "ms": (15, "FXSplitMS", 2, 0),
+}
+
+
+def chain_edit(tree, index, effects, split, replace):
+    if not (effects or split or replace):
+        return
+    chain = tree[f"FXRack{index}"]["FX"]
+    require(
+        replace or all(f["type"] < 13 for f in chain),
+        "Replace an existing split explicitly",
+    )
+    if replace:
+        require(
+            not any(
+                k.startswith("ModSlot")
+                and v.get("destModuleTypeString", "").startswith("FX")
+                for k, v in tree.items()
+            ),
+            "Remove dependent FX routes before replacement",
+        )
+        require(
+            not tree[f"FXRack{index}"].get("proxyParams"),
+            "Preserve existing host proxy mappings",
+        )
+    items = [effect(e) for e in effects]
+    if split:
+        num, name, count, freqs = SPLITS[split.mode]
+        require(
+            len(split.branches) == count
+            and len(split.hz) == freqs
+            and any(split.branches)
+            and all(50 <= x <= 16000 for x in split.hz)
+            and split.hz == sorted(set(split.hz)),
+            "Check split branch and crossover counts",
+        )
+        p = {k: v for k, v in zip(("kParamFreq", "kParamFreq2"), split.hz)}
+        branches = split.branches
+        p.update(
+            {
+                f"kParamModuleCount{i + 1}": float(len(branch))
+                for i, branch in enumerate(branches)
+                if branch
+            }
+        )
+        items.append({"type": num, name: {"plainParams": p}})
+        items.extend(effect(e) for branch in branches for e in branch)
+    require(
+        (0 if replace else len(chain)) + len(items) <= 8,
+        "At most eight entries per chain including split",
+    )
+    if replace:
+        chain.clear()
+    chain.extend(items)
+
+
+def route(tree, plan):
+    require(len({b.bus for b in plan.buses}) == len(plan.buses), "Duplicate bus")
+    if plan.effects or plan.replace_fx or plan.split:
+        chain_edit(tree, 0, plan.effects, plan.split, plan.replace_fx)
+    for b in plan.buses:
+        chain_edit(tree, b.bus, b.effects, b.split, b.replace)
+        require(
+            b.sends and all(0 <= v <= 100 for v in b.sends.values()),
+            "Supply bus sends in 0..100",
+        )
+        for source, amount in b.sends.items():
+            node = tree.setdefault(f"RoutingSlot{SENDS[source]}", {})
+            node["plainParams"] = {**params(node), f"kParamFXBus{b.bus}Level": amount}
+
+
+def apply(tree, plan, sample_hashes=None):
+    require(
+        not (plan.engines.keys() & plan.tables.keys()),
+        "One oscillator engine at a time",
+    )
     hashes = {
         letter: set_table(tree, letter, key) for letter, key in plan.tables.items()
     }
@@ -349,25 +451,11 @@ def apply(tree, plan):
         "Duplicate matrix slot",
     )
     matrix(tree, [], plan.remove_routes)
-    if plan.effects or plan.replace_fx:
-        chain = tree["FXRack0"]["FX"]
-        require(
-            not any(tree.get(f"FXRack{i}", {}).get("FX") for i in (1, 2))
-            and all(f["type"] < 13 for f in chain),
-            "Only serial main chains supported",
-        )
-        if plan.replace_fx:
-            require(
-                not any(
-                    k.startswith("ModSlot")
-                    and v.get("destModuleTypeString", "").startswith("FX")
-                    for k, v in tree.items()
-                ),
-                "Remove dependent FX routes before replacement",
-            )
-            chain.clear()
-        require(len(chain) + len(plan.effects) <= 8, "At most eight main effects")
-        chain.extend(effect(e) for e in plan.effects)
+    for letter, request in plan.engines.items():
+        digest = assets.engine(tree, letter, request)
+        if sample_hashes is not None:
+            sample_hashes[request.sample] = digest
+    route(tree, plan)
     matrix(tree, plan.matrix, [])
     return hashes
 
@@ -375,6 +463,13 @@ def apply(tree, plan):
 def guide():
     return dict(
         sources=list(SOURCES),
+        engines="a/b/c: kind granular or spectral, sample from serum_samples, params include scan 0..100 and start 0..99.",
+        engine_ranges={
+            k: {n: list(bounds[1:]) for n, bounds in v.items()}
+            for k, v in assets.CONTROLS.items()
+        },
+        buses="bus 1 or 2, sends from a/b/c/filter1/filter2 in 0..100. Effects append unless replace=true.",
+        split="lh: low/high; lmh: low/mid/high; ms: mid/side. One effects list per branch, hz array with 1/2/0 crossovers respectively.",
         targets=list(TARGETS),
         matrix="Append or replace explicit slot 1..64. amount -100..100. remove_routes takes slot numbers. fx1_wet through fx8_wet address supported main effects by chain position except EQ.",
         lfos="lfo 1..10. points [phase,level,optional curvature] all 0..1. Strictly increasing phase 0 through 1. Linear curvature .5.",
@@ -390,10 +485,17 @@ def guide():
 def describe(tree):
     sources = {v: k for k, v in SOURCES.items()}
     targets = {v[:3]: k for k, v in targets_for(tree).items()}
-    summary = dict(matrix={}, lfos={}, effects=[], tables={})
+    summary = dict(
+        matrix={},
+        lfos={},
+        effects=[],
+        tables={},
+        engines=assets.describe(tree),
+        buses={},
+    )
     for i, letter in enumerate("abc"):
         wt = tree.get(f"Oscillator{i}", {}).get(f"WTOsc{i}", {})
-        if wt.get("relativePathToWT"):
+        if letter not in summary["engines"] and wt.get("relativePathToWT"):
             summary["tables"][letter] = wt["relativePathToWT"]
     for i in range(64):
         row = tree.get(f"ModSlot{i}", {})
@@ -438,10 +540,24 @@ def describe(tree):
                 )
             ],
         )
-    for item in tree.get("FXRack0", {}).get("FX", []):
+    summary["effects"] = chain_info(tree, 0)
+    for i in (1, 2):
+        sends = {
+            k: params(tree.get(f"RoutingSlot{v}", {})).get(f"kParamFXBus{i}Level", 0)
+            for k, v in SENDS.items()
+        }
+        effects = chain_info(tree, i)
+        if any(sends.values()) or effects:
+            summary["buses"][str(i)] = dict(sends=sends, effects=effects)
+    return summary
+
+
+def chain_info(tree, index):
+    result = []
+    for item in tree.get(f"FXRack{index}", {}).get("FX", []):
         kind = next((k for k in item if k.startswith("FX")), "unknown")
         p = params(item.get(kind, {}))
-        summary["effects"].append(
+        result.append(
             dict(
                 module=kind,
                 values={
@@ -451,7 +567,7 @@ def describe(tree):
                 },
             )
         )
-    return summary
+    return result
 
 
 def compare(tree, other):
@@ -477,7 +593,7 @@ def compare(tree, other):
 
     for name in expected:
         walk(expected[name], saved[name], name)
-        if name in ("matrix", "lfos"):
+        if name in ("matrix", "lfos", "buses", "engines"):
             differences.extend(
                 name + "." + i
                 for i in sorted(saved[name].keys() - expected[name].keys())
@@ -497,3 +613,5 @@ def verify_tables(b, entry):
             require(
                 table_info(key)["sha256"] == digest, "Wavetable changed since design"
             )
+        for key, digest in receipt.get("sample_hashes", {}).items():
+            require(assets.sample_info(key)[1] == digest, "Sample changed since design")

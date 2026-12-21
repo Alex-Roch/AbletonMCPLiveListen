@@ -242,6 +242,8 @@ def test_stdio():
                     "preset_search",
                     "serum_profile",
                     "serum_tables",
+                    "serum_samples",
+                    "serum_synthesize",
                     "serum_design",
                     "try_preset",
                     "complete_preset",

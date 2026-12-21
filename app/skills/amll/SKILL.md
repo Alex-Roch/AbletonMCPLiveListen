@@ -15,6 +15,8 @@ Use the public ableton_live tools. Start with remix_status(overview=true). Read 
 
 - For deeper Serum design, call serum_profile(modules=true) for existing matrix slots, LFO curves, serial effects and ranges. Use exact local serum_tables keys. Pass modules to serum_design with tables, lfos, matrix or effects. Use one-based slot and LFO numbers. Append by default. Check FX dependencies before replace_fx. Verify saved.module_differences after saving, and judge the result in the mix.
 
+- For original tables, use serum_synthesize with spectra of signed harmonic amplitudes and optional phases in turns. Pass its key to modules.tables. Use serum_samples for exact local keys in modules.engines for granular or spectral playback. Enable the chosen voice and check its level. Use modules.buses for parallel sends and modules.split for low/high, low/mid/high or mid/side branch effects. Check the dry attack and the next phrase after any spatial change.
+
 ## Examples
 
 For a new rhythmic sketch on a verified empty 4/4 copy with Operator, use these operations. Adapt notes to the song. A part creates a new track with alias + instrument, or uses an earlier alias or zero-based track. Bar numbers start at one. Rows are numeric pitch, clip-relative start and duration in quarter notes, integer velocity.

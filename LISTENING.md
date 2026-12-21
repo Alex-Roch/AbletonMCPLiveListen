@@ -1,5 +1,26 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Custom table, sampled engines and parallel routing
+
+Live 12.4 Suite, Serum 2.0.23, 132 BPM study copy. I heard 7b53bae7 before the edits. Preserve the gaps around the rim and upper glass replies. All ten pairs reached the model as audio, using identical MIDI within each pair, with one bar of pre-roll. The timing column after capture shows seconds from last audio delivery to decision, including tool overhead.
+
+| Bars and edit | A / B take IDs | Capture seconds A / B | B minus A | Decision seconds | Listening decision |
+|---|---|---|---|---|---|
+| 7–8, saw to 64-cycle additive table | ba23d6ea / 336d807b | 7.171 / 7.072 | +0.014 dB | 14.293 | Refine, high. B has a clearer flute-like centre with a whistling edge. |
+| 7–8, delay below 950 Hz | 6948bef7 / edf9db9b | 7.075 / 7.046 | +0.007 dB | 21.534 | Revert, high. Chirp and low note sounded staggered. |
+| 7–8, parallel hall and tap, sends 23/17 | 89695f13 / 3b94681e | 7.325 / 7.110 | 0.000 dB | 18.545 | Refine, low. No reliable audible difference. |
+| 7–8, same comparison at 78/72 | 15122362 / 6f367b1e | 7.085 / 7.133 | +0.130 dB | 11.467 | Refine, high. Clearer space but the echo covered the reply. |
+| 7–8, custom table vs granular piano | bca124cd / 3286c2c9 | 7.103 / 7.029 | −0.228 dB | 12.588 | Refine, medium. A faint flutter almost disappeared behind the rim. |
+| 7–8, granular vs spectral on the same piano | 2a188728 / fcfb392c | 7.050 / 7.080 | +0.897 dB | 19.666 | Refine, high. Spectral attack sounded like a loud wooden knock. This was a raw-level comparison. |
+| 7–8, table vs table with quieter sampled voices | 7071380a / a9b4f9f0 | 7.025 / 7.000 | +0.137 dB | 17.242 | Refine, medium. Softer wooden edge and a little air. |
+| 7–8, upper-band chorus plus parallel hall and grain chorus | fdc2905c / 18c047ed | 7.069 / 6.991 | +0.021 dB | 11.197 | Keep, medium. Wider bloom with clear note endings and no extra tap. |
+| 3–4, side-only delay | c53dbb45 / dc63bb45 | 7.152 / 7.218 | +0.001 dB | 12.770 | Revert, low. Subtle tail change, no clear musical preference. |
+| 3–4, delay in 490–1,250 Hz middle band | ccfea1d7 / c055439a | 7.028 / 7.048 | 0.000 dB | 15.120 | Revert, medium. A little extra ring added too little here. |
+
+All ten comparisons measured zero lag and no full-scale samples. The 200 ms split probes shifted the fundamental in the low branch and the third harmonic in the middle branch. In a 130 ms attack window, the mid/side probe left mid RMS at −19.29 dBFS and changed side RMS from −33.22 to −50.65 dBFS. Each discarded trial passed inverse verification. AMLL recovered the finished recordings after transient Windows file-open errors.
+
+I heard the eight-bar result on 02e1b8b9 (16.294 s capture). The new voice answers Lantern Room in bars 7–8. The saved copy has 19 tracks, including Mist Canopy at index 18. All 52 comparable controls, the custom table path, both sample engines, 1,200 Hz crossover, effects and parallel sends matched on readback after the diagnostic trials. The source Set checksum remained unchanged.
+
 ## Serum 2 modules and effects
 
 Live 12.4 Suite and Serum 2.0.23 VST3, 132 BPM study copy on Windows. I heard eight bars on 4174854a before designing a lower response. Preserve the gaps around the glass motif and rim. Both sides of each comparison used the same four MIDI notes on separate racks with one bar of pre-roll. Native audio reached the model for all ten takes. The last timing column measures from the final audio delivery to the decision, including tool overhead.

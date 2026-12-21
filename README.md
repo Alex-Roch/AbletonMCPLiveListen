@@ -155,7 +155,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 53-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 24 tools covering copy protection, composition, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 55-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 24 tools covering copy protection, composition, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 
@@ -325,10 +325,52 @@ Use `serum_profile(session,key=...,modules=true)` to inspect the matrix, active 
 - **Tables** use exact keys relative to Serum's Tables directory for `a`, `b` or `c`. Use mono WAVs of 1–256 cycles with 2,048 samples each. AMLL checks sample data and records selected file hashes in the session receipt. Changed dependencies block a new audition or variation in that session. The patch references local assets. Keep those files installed. Init starts with Default Shapes. Replacing sample engines and embedded tables is unsupported.
 - **LFOs** 1–10 support 2–64 points, using `[phase,level]` or `[phase,level,curvature]` in 0–1. Use strictly increasing phases from 0 through 1. Curvature defaults to 0.5. Choose `trigger`, `free` or `envelope` and a straight synced division from `4bars`, `2bars`, `1bar`, `1/2`, `1/4`, `1/8`, `1/16` or `1/32`. The writer declines path and non-curve generators and preserves existing point modulation by refusing conflicting edits.
 - **Matrix** entries append to free slots or replace an explicit one-based `slot` from 1 to 64. Use signed nonzero `amount` from −100 to 100, optional `bipolar` and optional `aux` source. For instance, use `{"source":"lfo1","aux":"velocity","target":"osc_a_pan","amount":22,"bipolar":true}`. To clear existing routes, supply `remove_routes:[1,3]`. Inspect a library patch first. Explicit replacement rewrites the entire row. The [Serum format notes](https://github.com/btesser/serum2vital/blob/main/docs/FORMATS.md) informed source numbering and synced rate mapping. Destination IDs were checked against local preset data.
-- **Effects** append in order on main. Use `replace_fx:true` to rebuild or clear the chain. Choose up to eight serial entries using `distortion` (overdrive), `chorus`, `delay`, `hall` or `eq`. Supply `wet` percent for all except EQ and `seconds` for the unsynced stereo delay. Hall decay is a native control. For a delay as the third effect use a route such as `{"source":"velocity","target":"fx3_wet","amount":54}`. FX targets use the final chain order. Split chains and populated auxiliary racks are excluded from FX editing. Remove existing FX routes before replacing the chain.
+- **Effects** append in order on main. Use `replace_fx:true` to rebuild or clear the chain. Choose up to eight entries using `distortion` (overdrive), `chorus`, `delay`, `hall` or `eq`. Supply `wet` percent for all except EQ and `seconds` for the unsynced stereo delay. Hall decay is a native control. For a delay as the third serial effect use a route such as `{"source":"velocity","target":"fx3_wet","amount":54}`. FX targets use the final chain order. See parallel routing below for additional limits.
 - **Verification** with `serum_profile(session,key=...,saved_track=...,modules=true)` adds `saved.module_differences`. This compares table paths, matrix source, auxiliary, target, amount and polarity, custom curve points and rates, main effect order and specified effect values. It does not verify all internal state, audio-rate behavior or automation. See [the listening log](LISTENING.md) for what was tested in Live.
 
 **Compatibility and storage.** Design writes are gated to the tested Windows x64 Serum 2.0.23 VST3 in Common Files. Other versions need validation. Use a title of 1–32 ASCII letters, digits, spaces or hyphens starting with a letter or digit. The musical intent becomes the patch description. Sibling Sets share `AMLL Serum` beside the verified copy. Files use a digest suffix and exclusive creation. A patch is limited to 16 MiB and the directory to 128 MiB. Retain the files for recall, including rejected variants. Keep derived sounds and racks private. Existing library files and the source Set are untouched. The listening history and recipes live in the session evidence directory. Changing a version by hand invalidates its project key.
+
+#### Synthesize a table and layer sampled oscillators
+
+Use `serum_synthesize(session,name,frames,cycles=64)` to write an original mono float WAV under `Tables/AMLL` in the installed Serum library. Each frame contains 1–64 signed amplitudes starting at the fundamental and optional matching phases in turns. Values range from −1 to 1. The writer interpolates between 1–16 spectra in the complex plane, normalizes the whole table to a peak of 0.95 and checks for frame cancellation. Choose 1–256 cycles, at least as many as input spectra. The 2,048-sample cycles are periodic. Generated files are content-addressed, retained for project recall and capped together at 128 MiB. No existing table is overwritten.
+
+Try these frames for a sound with a hollow middle and a little whistle.
+
+```json
+[{"amplitudes":[1,0.12,0.31,0,0.08,0,0.17,0,0,0,0.2]},{"amplitudes":[1,0.4,0.14,0,0.14,0,0.08,0,0,0,0.12]}]
+```
+
+Use the returned key in `modules.tables.a`. Use `osc_a_wt_pos` or a matrix route to move through the table. Search `serum_samples(query="Piano Middle")` to find a suitable local sample. On a new variation of the table patch, use the following `modules` example with `changes={"osc_b_on":1,"osc_b_level":0.53,"osc_c_on":1,"osc_c_level":0.13}`. Verify the sample key on this machine before writing.
+
+```json
+{
+  "engines": {
+    "b":{"kind":"granular","sample":"Factory/Piano/Piano Middle C.flac","params":{"density":44,"length":0.085,"pan":28,"scatter":6,"scan":35}},
+    "c":{"kind":"spectral","sample":"Factory/Piano/Piano Middle C.flac","params":{"shift":12,"transients":1,"phase_lock":1,"scan":35}}
+  }
+}
+```
+
+Each engine uses a local, non-embedded WAV or FLAC under Serum's Samples directory. Limits are mono or stereo, 22.05–96 kHz, 2,048 samples through 30 seconds and 16 MiB per file. The sample key is required for each engine edit. Use `serum_profile(modules=true)` for native control ranges. Both engines accept scan and start. Granular controls include length, density, pitch and timing scatter. Spectral controls include filter shift, dry/wet, frequency limits, transient handling and phase lock. Use 0 or 1 for switches. Existing engine-specific routes must be removed before switching the engine they control. To return to a wavetable, branch from its earlier patch. Keep selected samples and tables installed. Session receipts check their hashes on reuse.
+
+#### Parallel buses and split routing
+
+For a second variation, place a mild chorus above 1,200 Hz on main, send oscillator A to a hall on bus 1 and oscillator B to a chorus on bus 2. Listen to the dry mix and the spatial variation on identical MIDI.
+
+```json
+{
+  "split":{"mode":"lh","hz":[1200],"branches":[[],[{"kind":"chorus","params":{"wet":25,"depth":0.29}}]]},
+  "buses":[
+    {"bus":1,"sends":{"a":62},"effects":[{"kind":"hall","params":{"wet":100,"decay":13,"size":38}}]},
+    {"bus":2,"sends":{"b":55},"effects":[{"kind":"chorus","params":{"wet":100,"depth":0.26,"feedback":8}}]}
+  ]
+}
+```
+
+- Send values are native 0–100 settings from `a`, `b`, `c`, `filter1` or `filter2`. Set an individual send to zero to silence it. Unspecified sends and existing dry routing remain in place. For a return effect, start fully wet and adjust the send. A low setting can be nearly inaudible.
+- Each chain accepts ordered effects followed by one optional split. Use `lh` for low/high, `lmh` for low/mid/high or `ms` for mid/side. Provide an array of effect lists in that order. An empty list passes that branch through. Use one crossover for two bands, two ascending crossovers for three bands and none for mid/side. The allowed range is 50–16,000 Hz. No nesting. The limit of eight entries per chain includes the splitter and every branch effect.
+- Use `replace_fx` on main or `replace` within a bus to rebuild its chain. These operations reject existing FX modulation and host proxy mappings. A split chain requires explicit replacement to change its structure. Send-only adjustments are allowed. Matrix targets such as `fx1_wet` are limited to serial main-only layouts.
+- For a saved patch, check `saved.module_differences` with both the key and saved track. Readback covers sample references and engine settings, sends, main and bus effect order, splitter counts and crossovers. Inspect the native values as well as listening for unwanted effects.
 
 #### Why this approach
 

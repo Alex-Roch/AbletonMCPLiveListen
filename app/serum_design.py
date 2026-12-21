@@ -394,19 +394,22 @@ def design(b, name, intent, changes, key=None, base_sha256=None, modules=None):
         "Inspect the current parent with serum_profile first",
     )
     table_hashes = {}
+    sample_hashes = {}
     if parent:
         sm.verify_tables(b, parent)
         receipt = b.folder / ("serum-" + parent["sha256"] + ".json")
         if receipt.is_file() and not receipt.is_symlink():
-            table_hashes = json.loads(receipt.read_text(encoding="utf8")).get(
-                "table_hashes", {}
-            )
+            saved = json.loads(receipt.read_text(encoding="utf8"))
+            table_hashes = saved.get("table_hashes", {})
+            sample_hashes = saved.get("sample_hashes", {})
     advanced = False
     if modules:
         initial = sm.describe(tree)
-        hashes = sm.apply(tree, modules)
+        hashes = sm.apply(tree, modules, sample_hashes)
         current = sm.describe(tree)
         advanced = current != initial
+        active = {v["sample"] for v in current["engines"].values()}
+        sample_hashes = {k: v for k, v in sample_hashes.items() if k in active}
         table_hashes = {
             k: v for k, v in table_hashes.items() if k in current["tables"].values()
         }
@@ -466,6 +469,8 @@ def design(b, name, intent, changes, key=None, base_sha256=None, modules=None):
         record["modules"] = modules.model_dump(exclude_defaults=True)
     if table_hashes:
         record["table_hashes"] = table_hashes
+    if sample_hashes:
+        record["sample_hashes"] = sample_hashes
     receipt = b.folder / ("serum-" + digest + ".json")
     if not receipt.exists():
         with receipt.open("x", encoding="utf8") as f:

@@ -115,8 +115,10 @@ def test_protect_routings(bridge):
     with pytest.raises(RuntimeError, match="dependent"):
         sm.apply(t, sm.Modules(replace_fx=True))
     t["FXRack2"]["FX"] = [{"type": 0}]
-    with pytest.raises(RuntimeError, match="serial"):
+    with pytest.raises(RuntimeError, match="dependent"):
         sm.apply(t, sm.Modules(replace_fx=True))
+    sm.apply(t, sm.Modules(remove_routes=[4], replace_fx=True))
+    assert t["FXRack2"]["FX"] == [{"type": 0}]
     t["Oscillator0"]["plainParams"] = {"kParamType": "kOsc_Sample"}
     with pytest.raises(RuntimeError, match="wavetable"):
         sm.apply(t, sm.Modules(tables={"a": wave(bridge)}))
