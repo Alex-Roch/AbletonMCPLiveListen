@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import time
 import uuid
+import anyio
 import envelopes as env
 import expression
 from edits import parameters
@@ -27,6 +28,22 @@ def file(b, ticket, suffix):
 
 def candidate(parent, token):
     return parent / ("Automation-" + uuid.UUID(token).hex + ".als")
+
+
+def candidate_sha(folder, token, stage):
+    # Live serializes the staged XML again when saving after the B recording.
+    receipt = folder / (uuid.UUID(token).hex + "-resaved.json")
+    if not receipt.exists():
+        return stage["version_sha"]
+    require(receipt.resolve() == receipt, "Linked checkpoint receipt")
+    row = load(receipt)
+    require(
+        stage.get("automatic")
+        and row["before"] == stage["version_sha"]
+        and row["path"] == stage["version"],
+        "Wrong Live save receipt",
+    )
+    return row["after"]
 
 
 def recognize(folder, base, current):
@@ -52,7 +69,7 @@ def recognize(folder, base, current):
         require(load(decision)["decision"] == "keep", "This audition was rejected")
     else:
         require(
-            sha(current) == stage["version_sha"],
+            sha(current) == candidate_sha(folder, token, stage),
             "Candidate changed. Inspect before proceeding.",
         )
     return current
@@ -231,12 +248,16 @@ def timing(b, tx):
     )
 
 
-async def stage(b, spec, bar, bars, intent, expected_sha):
+async def stage(b, spec, bar, bars, intent, expected_sha, *, automatic=False):
     require(
         intent.strip() and sha(b.expected) == expected_sha,
         "Read current saved automation targets first",
     )
     s = b.song()
+    if automatic:
+        import live_files
+
+        live_files.clean_window(b.expected)
     span = Range(
         bar, bars, s["tempo"], (s["signature_numerator"], s["signature_denominator"])
     )
@@ -258,11 +279,34 @@ async def stage(b, spec, bar, bars, intent, expected_sha):
         state == b.fingerprint() and sha(b.expected) == expected_sha,
         "Baseline changed during capture",
     )
+    if automatic:
+        # A temporary recording can dirty Live. Rebuild B from what Live
+        # actually saved, retaining unrelated changes to the serialized XML.
+        expected_sha = await live_files.checkpoint(b, expected_sha)
+        raw, saved = env.read(b.expected)
+        require(
+            state == b.fingerprint()
+            and sha(b.expected) == expected_sha
+            and env.lane_hash(saved) == env.lane_hash(tree),
+            "Baseline changed on save. Read targets again.",
+        )
+        if midi:
+            require(
+                expression.check(b, saved, spec) == meta
+                and expression.curves(saved, spec["track"], spec["clip"])
+                == expression.curves(tree, spec["track"], spec["clip"]),
+                "Saved MIDI or expression changed",
+            )
+            updated = expression.patch(raw, saved, spec, span)
+        else:
+            require(control(b, spec)[0] == meta, "Saved control changed")
+            updated, _ = env.patch(raw, saved, spec, span)
     with version.open("xb") as f:
         f.write(gzip.compress(updated, mtime=0))
     require(env.read(version)[0] == updated, "Version write mismatch")
     tx = dict(
         ticket=token,
+        automatic=automatic,
         base=str(b.expected),
         base_sha=expected_sha,
         lanes=env.lane_hash(tree),
@@ -288,16 +332,43 @@ async def stage(b, spec, bar, bars, intent, expected_sha):
     )
 
 
+def verify_curve(root, spec):
+    lanes = [
+        row
+        for row in expression.curves(root, spec["track"], spec["clip"])
+        if row["dimension"] == spec["dimension"]
+        and row.get("note_id") == spec.get("note_id")
+    ]
+    require(
+        len(lanes) == 1 and lanes[0]["count"] == len(spec["points"]),
+        "Missing or changed saved expression",
+    )
+    scale = {"bend": 8192, "pitch": 8192 / 48}.get(spec["dimension"], 127)
+    for actual, requested in zip(lanes[0]["points"], spec["points"], strict=True):
+        expected = min(8191, requested["value"] * scale) / scale
+        require(
+            abs(actual["time"] - requested["time"]) <= 1e-6
+            and abs(actual["value"] - expected) <= 1e-5,
+            "Saved expression point changed",
+        )
+
+
 async def audition(b, ticket, midi=False):
     tx = load(file(b, ticket, "stage"))
+    before_sha = sha(b.expected)
     require(
         b.expected == Path(tx["version"])
-        and sha(b.expected) == tx["version_sha"]
+        and before_sha == tx["version_sha"]
         and sha(Path(tx["base"])) == tx["base_sha"]
-        and not file(b, ticket, "pair").exists(),
-        "Open the unchanged staged version first",
+        and not file(b, ticket, "pair").exists()
+        and not file(b, ticket, "resaved").exists(),
+        "Need an untested staged version. Check pending tickets and roll back an interrupted comparison.",
     )
     spec = tx["edit"]
+    if tx.get("automatic"):
+        import live_files
+
+        live_files.clean_window(b.expected)
     require(
         midi == (spec.get("kind") == "expression"), "Use the matching comparison tool"
     )
@@ -315,9 +386,29 @@ async def audition(b, ticket, midi=False):
     finally:
         b.observe_lane = None
     require(
-        state == b.fingerprint() and sha(b.expected) == tx["version_sha"],
+        state == b.fingerprint() and sha(b.expected) == before_sha,
         "Version changed",
     )
+    if tx.get("automatic"):
+        # A cancelled MCP call must not strand a changed version between the
+        # native Save and its receipt. No other operation may use the socket.
+        with anyio.CancelScope(shield=True):
+            after_sha = await live_files.checkpoint(b, before_sha)
+            if after_sha != before_sha:
+                save(
+                    file(b, ticket, "resaved"),
+                    dict(before=before_sha, after=after_sha, path=str(b.expected)),
+                )
+        require(
+            state == b.fingerprint()
+            and sha(b.expected) == after_sha
+            and sha(Path(tx["base"])) == tx["base_sha"],
+            "Version changed on save",
+        )
+        if midi:
+            root = env.read(b.expected)[1]
+            require(expression.check(b, root, spec) == meta, "Saved MIDI changed")
+            verify_curve(root, spec)
     require(
         midi
         or (
@@ -344,7 +435,9 @@ async def audition(b, ticket, midi=False):
             Path(tx["a"]["directory"]), Path(take["directory"]), matched=True
         ),
         ready=time.time(),
-        next_step="Hear A and B. Keep here or reopen the baseline before revert/refine.",
+        next_step="Hear A and B, then decide. Revert/refine reopens the baseline."
+        if tx.get("automatic")
+        else "Hear A and B. Keep here or reopen the baseline before revert/refine.",
     )
     save(file(b, ticket, "pair"), pair)
     return pair
@@ -364,7 +457,7 @@ def finish(b, ticket, choice, heard, confidence):
         require(
             pair
             and b.expected == Path(tx["version"])
-            and sha(b.expected) == tx["version_sha"]
+            and sha(b.expected) == candidate_sha(b.folder, ticket, tx)
             and b.fingerprint() == pair["state"],
             "Recheck the comparison before keeping",
         )

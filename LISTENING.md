@@ -1,5 +1,19 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Saving and reopening automation and pitch bends
+
+Live 12.4 Suite on Windows, English menus, verified 12-track study, 120 BPM, bars 1–2. I heard all six four-second Main previews in Codex. The native Save command cleared the modified indicator and wrote a readable Set. Each stage saved the working copy after recording A, opened its sibling, reconnected and recorded B. I checked the saved points after Live serialized B. No screenshots, key presses or save prompts were needed.
+
+| Change and take IDs | What I heard and decided | A / B capture seconds | B minus A | Delivery to decision seconds |
+| --- | --- | ---: | ---: | ---: |
+| Duck the Glass chord to make room for the rim and high reply, 555dc5e6 / 55cfcb45 | The second chord receded too far. The upper notes already had space. Revert, high confidence. | 5.536 / 5.274 | −0.039 dB | 17.129 |
+| Scoop into the second Porcelain note, 1127448f / 8c561815 | The pronounced rise competed with the existing bend later in the bar. Revert, high confidence. | 5.483 / 5.451 | +0.029 dB | 14.434 |
+| Move the high pickup right with Utility Balance, 5e2a85eb / d179f3c7 | I could distinguish pickup and rim in both passes. I could not reliably hear an improvement. Revert, medium confidence. | 5.366 / 5.374 | 0.000 dB | 19.431 |
+
+All three pairs aligned at zero frames with no full-scale samples. Both six-point envelopes had 0 ms maximum stored timing error. The new bend retained all four points at beats 1.2, 1.25, 1.49 and 1.8. Windows briefly locked the recordings and the readiness retry succeeded. Delivery times include tool overhead and, on rejection, the baseline reload.
+
+Each rejection automatically reopened its saved A checkpoint. The SHA-256 and automation digest matched, the new bend disappeared and the existing four-point Glass bend survived. A fresh installed MCP client completed the final decision and confirmed a clean, stopped Set with no pending ticket. Keep, refine, interrupted comparisons and slow-load recovery were exercised separately in simulation.
+
 ## Automatic copy and recording cleanup
 
 On Windows with Live 12.4 Suite, the modified study window blocked automatic opening. After reopening the saved study, I used a disposable project to check the sibling-copy workflow. Python created and opened the remix, reconnected after Live restarted the Remote Script and verified the active path and identical SHA-256 checksums. The test returned to the original study copy without saving either file.

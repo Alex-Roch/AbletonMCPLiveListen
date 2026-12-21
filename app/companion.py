@@ -44,6 +44,8 @@ import tap
 import audio_clips
 import samplers
 import versions
+import live_files
+from live_files import clean_window
 import expression
 from typing import Annotated
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
@@ -97,7 +99,7 @@ def reserve(source=None, duplicate=None, *, initial_hash=None):
     )
 
 
-def bind(b, session):
+def reservation(session):
     token = uuid.UUID(session).hex
     parent = RUNS / token
     require(parent.resolve() == parent, "Invalid reservation")
@@ -107,15 +109,20 @@ def bind(b, session):
     paths = [parent / (stem + " Project") / (stem + ".als"), parent / (stem + ".als")]
     if record.get("duplicate"):
         paths = [Path(record["duplicate"])]
-    b.external_copy = bool(record.get("duplicate"))
     candidates = [p for p in paths if p.is_file() and p.resolve() == p]
     require(len(candidates) == 1, "Save As to the reserved destination first")
+    return parent, record, candidates[0]
+
+
+def bind(b, session):
+    parent, record, base = reservation(session)
+    b.external_copy = bool(record.get("duplicate"))
     b.folder = parent / "evidence"
     song = b.song()
     active = path_for(song)
     if active != b.expected:
         b.mix_cache = b.candidate = None
-    b.expected = versions.recognize(b.folder, candidates[0], active)
+    b.expected = versions.recognize(b.folder, base, active)
     check_copy(song, b.expected)
     if record.get("source"):
         original = Path(record["source"])
@@ -129,13 +136,13 @@ def bind(b, session):
         verified = parent / "opened.json"
         if not verified.exists():
             require(
-                active == candidates[0] and checksum(active) == record["initial_hash"],
+                active == base and checksum(active) == record["initial_hash"],
                 "Remix changed before first verification. Inspect both files.",
             )
             save(verified, dict(copy=str(active), sha256=record["initial_hash"]))
         require(
             json.loads(verified.read_text(encoding="utf8"))
-            == dict(copy=str(candidates[0]), sha256=record["initial_hash"]),
+            == dict(copy=str(base), sha256=record["initial_hash"]),
             "Invalid first-open receipt",
         )
     b.folder.mkdir(exist_ok=True)
@@ -158,7 +165,7 @@ app = efficient.CompactServer(
         "For remix requests on a saved original, use prepare_remix then recheck remix_status. For an explicit user duplicate use register_copy. For unsaved work use new_destination and Live Save As. "
         "Resume via project_recap. Prefer direct tools and favorites. MIDI rows=[pitch,start_time,duration,velocity]. "
         "Listen to 8 bars first, then 1–2 for tweaks or 4 for phrases. reuse=true only for exclusive stable work without outside changes. "
-        "Use brief parameter pages and repeat reads with since=revision. Hear A/B via hear(session,ticket=...) before decision. Revert ambiguous edits. Report measurements only without audio. Save only the verified copy."
+        "Use brief parameter pages and repeat reads with since=revision. Hear A/B via hear(session,ticket=...) before decision. Revert ambiguous edits. Report measurements only without audio. Use save_remix before saved targets. Stages open the candidate automatically. Compare, hear and decide. Save only the verified copy."
     ),
 )
 
@@ -187,41 +194,6 @@ def session_for(current):
         ):
             return token
     return ""
-
-
-def clean_window(src):
-    """Live 12.4 exposes no dirty flag via LOM. Never respond to a save prompt."""
-    import win32api
-    import win32gui
-    import win32process
-
-    windows = []
-
-    def collect(hwnd, _):
-        if win32gui.GetClassName(
-            hwnd
-        ) == "Ableton Live Window Class" and win32gui.IsWindowVisible(hwnd):
-            windows.append(hwnd)
-
-    win32gui.EnumWindows(collect, None)
-    require(len(windows) == 1, "Need one visible Live window with a saved source")
-    hwnd = windows[0]
-    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-    process = win32api.OpenProcess(0x410, False, pid)
-    try:
-        exe = Path(win32process.GetModuleFileNameEx(process, 0))
-    finally:
-        process.Close()
-    require(
-        exe.stem.startswith("Ableton Live 12 ")
-        and win32gui.GetWindowText(hwnd) == f"{src.stem} - {exe.stem}"
-        and win32gui.IsWindowEnabled(hwnd),
-        "Unsaved changes, dialog or unknown title. Preserve work with Live Save As.",
-    )
-    require(
-        Path(win32api.FindExecutable(str(src))[1]).samefile(exe),
-        "Associate .als with the running Live build or use Save As",
-    )
 
 
 def ready_source(b, src):
@@ -282,33 +254,62 @@ async def prepare_remix() -> dict:
             token = reserve(src, dest, initial_hash=initial)["session"]
         require(checksum(src) == initial, "Source changed during copy")
         ready_source(b, src)
-        os.startfile(str(dest), "open")
-        # Live restarts its Remote Script when a Set opens. Drop the old socket
-        # before polling. A slow load can be resumed safely with remix_status.
-        close()
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            await asyncio.sleep(0.5)
-            try:
-                clean_window(dest)
-                active = live()
-                song = active.song()
-            except (OSError, RuntimeError):
-                close()
-                continue
-            if song.get("file_path") and path_for(song) == dest:
-                bind(active, token)
-                return dict(
-                    session=token,
-                    verified_copy=str(dest),
-                    original=str(src),
-                    protected=False,
-                )
+        if await open_copy(token, dest, initial):
+            return dict(
+                session=token,
+                verified_copy=str(dest),
+                original=str(src),
+                protected=False,
+            )
         return dict(
             open_in_live=str(dest),
             protected=True,
             next_step="Wait for Live, then require remix_status with this exact path and protected=false. Never dismiss a save prompt.",
         )
+
+
+async def open_copy(token, dest, digest):
+    """Switch once and wait for the new Remote Script, without touching dialogs."""
+    parent, _, base = reservation(token)
+    versions.recognize(parent / "evidence", base, dest)
+    require(
+        dest.resolve(strict=True) == dest
+        and dest.is_file()
+        and dest.suffix.lower() == ".als"
+        and dest.stat().st_nlink == 1
+        and session_for(dest) == token
+        and checksum(dest) == digest,
+        "Unverified destination",
+    )
+    os.startfile(str(dest), "open")
+    close()
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.5)
+        try:
+            clean_window(dest)
+            active = live()
+            song = active.song()
+        except (OSError, RuntimeError):
+            close()
+            continue
+        if song.get("file_path") and path_for(song) == dest:
+            bind(active, token)
+            require(checksum(dest) == digest, "Destination changed on open")
+            return active
+    return None
+
+
+@app.tool()
+async def save_remix(session: str) -> dict:
+    """Save the stopped verified working copy in Live, including any unsaved work. No pending edits. Use before reading automation or expression targets."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish the current audition before saving")
+        before = checksum(b.expected)
+        digest = await live_files.checkpoint(b, before)
+        bind(b, session)
+        return dict(path=str(b.expected), set_sha=digest, changed=digest != before)
 
 
 @app.tool()
@@ -1122,6 +1123,63 @@ class Breakpoint(BaseModel):
     value: float
 
 
+async def switch_stage(b, session, tx, *, forward):
+    base, version = Path(tx["base"]), Path(tx["version"])
+    source, dest = (base, version) if forward else (version, base)
+    ticket = tx["ticket"]
+    version_sha = versions.candidate_sha(b.folder, ticket, tx)
+    require(
+        pending(b) == [ticket]
+        and b.expected == source
+        and version == versions.candidate(base.parent, ticket)
+        and checksum(base) == tx["base_sha"]
+        and checksum(version) == version_sha,
+        "Wrong checkpoint or conflicting audition",
+    )
+    clean_window(source)
+    require(bind(b, session).expected == source, "Active Set changed")
+    return await open_copy(
+        uuid.UUID(session).hex, dest, version_sha if forward else tx["base_sha"]
+    )
+
+
+async def open_stage(b, session, result, automatic, compare):
+    if not automatic:
+        return result
+    token = result["ticket"]
+    tx = versions.load(versions.file(b, token, "stage"))
+    loaded = await switch_stage(b, session, tx, forward=True)
+    return dict(
+        ticket=token,
+        opened=bool(loaded),
+        version=tx["version"],
+        baseline=tx["base"],
+        a=efficient.take_summary(tx["a"]),
+        next_step=f"Call {compare} with this ticket."
+        if loaded
+        else f"Wait for Live. Verify the version with remix_status before {compare}.",
+    )
+
+
+async def finish_stage(b, session, ticket, choice, heard, confidence):
+    tx = versions.load(versions.file(b, ticket, "stage"))
+    if tx.get("automatic"):
+        require(pending(b) == [tx["ticket"]], "Check pending tickets first")
+        clean_window(b.expected)
+    result = versions.finish(b, ticket, choice, heard, confidence)
+    if not result["complete"]:
+        if tx.get("automatic"):
+            active = await switch_stage(b, session, tx, forward=False)
+            if not active:
+                return dict(
+                    result,
+                    next_step="Wait for Live to load the baseline, then retry the decision.",
+                )
+            b = active
+            result = versions.finish(b, ticket, choice, heard, confidence)
+    return release(b, ticket, choice, result)
+
+
 @app.tool()
 async def expression_targets(session: str, track: int, clip: int) -> dict:
     """Read saved MIDI clip, occupied MPE lanes and hash. Save the verified copy first."""
@@ -1147,12 +1205,13 @@ async def stage_expression(
     intent: str,
     set_sha: str,
     note_id: int | None = None,
+    automatic: bool = True,
 ) -> dict:
-    """New lane in a sibling Set. bend is clip-relative in beats, values -1..1. For MPE use note_id and note-relative beats from zero. pitch is semitones at ±48 range, pressure and slide are 0..1. Center pitch at both ends. Open returned version then compare_expression."""
+    """New lane in a sibling Set. bend is clip-relative in beats, values -1..1. For MPE use note_id and note-relative beats from zero. pitch is semitones at ±48 range, pressure and slide are 0..1. Center pitch at both ends. Auto-save and open by default, then call compare_expression. Switching clears Undo."""
     async with lock:
         b = bind(live(), session)
         require(not pending(b), "Finish prior decision")
-        return await versions.stage(
+        result = await versions.stage(
             b,
             dict(
                 kind="expression",
@@ -1166,7 +1225,9 @@ async def stage_expression(
             bars,
             intent,
             set_sha,
+            automatic=automatic,
         )
+        return await open_stage(b, session, result, automatic, "compare_expression")
 
 
 @efficient.audition_tool(app, cache=False)
@@ -1195,8 +1256,9 @@ async def stage_device_automation(
     bars: int,
     intent: str,
     set_sha: str,
+    automatic: bool = True,
 ) -> dict:
-    """Capture A and write a new sibling Set. Use automation_targets units, time in quarter notes from audition start. Match both edges. Open returned file in Live then compare_device_automation."""
+    """Capture A and write a new sibling Set. Use automation_targets units, time in quarter notes from audition start. Match both edges. Auto-save and open by default, then call compare_device_automation. Switching clears Undo."""
     async with lock:
         b = bind(live(), session)
         require(not pending(b), "Finish previous decision first")
@@ -1208,12 +1270,17 @@ async def stage_device_automation(
             name=name,
             points=[p.model_dump() for p in points],
         )
-        return await versions.stage(b, spec, bar, bars, intent, set_sha)
+        result = await versions.stage(
+            b, spec, bar, bars, intent, set_sha, automatic=automatic
+        )
+        return await open_stage(
+            b, session, result, automatic, "compare_device_automation"
+        )
 
 
 @efficient.audition_tool(app, cache=False)
 async def compare_device_automation(session: str, ticket: str) -> dict:
-    """Capture B in the staged Set. Hear both versions, keep on B or reopen A before reverting."""
+    """Capture B in the staged Set. Hear both before decision. Automatic mode saves B and reopens A on rejection."""
     async with lock:
         return await versions.audition(bind(live(), session), ticket)
 
@@ -1251,8 +1318,7 @@ async def decision(
     async with lock:
         b = bind(live(), session)
         if versions.file(b, ticket, "stage").exists():
-            result = versions.finish(b, ticket, choice, heard, confidence)
-            return release(b, ticket, choice, result)
+            return await finish_stage(b, session, ticket, choice, heard, confidence)
         require(
             versions.file(b, ticket, "pair").exists(),
             "Finish Configure via complete_plugin or rollback first.",
@@ -1266,10 +1332,9 @@ async def rollback(session: str, ticket: str) -> dict:
     async with lock:
         b = bind(live(), session)
         if versions.file(b, ticket, "stage").exists():
-            result = versions.finish(
-                b, ticket, "revert", "Earlier version retained.", "unrated"
+            return await finish_stage(
+                b, session, ticket, "revert", "Earlier version retained.", "unrated"
             )
-            return release(b, ticket, "revert", result)
         if ticket in pending(b):
             if (
                 versions.file(b, ticket, "configure").exists()

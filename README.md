@@ -26,6 +26,21 @@ AMLL starts with `remix_status(overview=true)`. Inspection alone never makes a c
 4. Submit `decision(session,ticket,choice,heard,confidence)`. Choose `keep`, `refine` or `revert`. The last two restore the earlier version. Replay ambiguous comparisons or retain A. A pending pair blocks further auditions. `rollback` can recover a verified edit while the same Set and object IDs are still live. Stay in the same open Set except when following the saved-version workflow below.
 5. After several changes hear 8–16 bars again. Review longer arrangements in sections. Save only the verified copy. Keep original media available or use Collect All and Save on the copy for a portable project.
 
+## Saving and switching Sets on Windows
+
+Call `save_remix(session)` to save all unsaved changes in the stopped, verified working copy. Finish any pending ticket first. A clean Set needs no write. Inspection and target reads remain read-only.
+
+For device automation, pitch bends and MPE, use the following workflow.
+
+1. Call `save_remix` before reading targets. Use the hash from the fresh target read.
+2. Stage the edit. With `automatic=true` (default), AMLL captures A, asks Live to save the working copy if the temporary recorder marked it modified, and checks the saved baseline. It creates a sibling `Automation-…als`, opens it and reconnects. **Switching Sets clears Undo.** Stay hands off until the decision finishes.
+3. When `opened=true`, call the matching comparison tool. AMLL captures B, saves the candidate through Live if needed and checks the saved points. Use `hear(session,ticket=...)` before deciding.
+4. Keep leaves the saved candidate open. Revert, refine or pending rollback reopens A and verifies the baseline hash, saved automation and target readback before releasing audio. The rejected sibling Set stays on disk. A slow load can return `opened=false` or `complete=false`. Wait for Live, verify the exact path and pending ticket via `remix_status`, then continue the comparison or retry the decision. Never stage a duplicate to resume.
+
+Windows must have one visible Live 12 window, the English **Save Live Set** menu entry and a matching .als association. Python looks up the enabled command each time and sends it directly to the verified window. This requires the desktop application. There are no screenshots, simulated keys, mouse clicks or automatic responses to dialogs. The bridge checks the saved path, window title and file contents. If Live shows a dialog or an unexpected change, stop and inspect it.
+
+For manual switching, save the working copy first and pass `automatic=false` to the stage tool. Open the returned `open_in_live` file before comparing, keep on B or reopen the unchanged baseline before rejecting. Protect unrelated work if a recording leaves Live modified. The original song remains protected in either mode.
+
 ## Automatic recording cleanup
 
 Finish any A/B or level-matched listening **before** submitting a decision. Both sides remain available while the ticket is pending. After a successful decision or verified rollback, AMLL releases the unused resampling audio.
@@ -64,7 +79,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 47-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 21 tools covering copy protection, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for samples, plug-ins, presets, automation, MPE and streaming. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 48-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 22 tools covering copy protection, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for samples, plug-ins, presets, automation, MPE and streaming. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 
@@ -263,7 +278,7 @@ Example `changes` for the demonstration clip, after checking IDs
 
 For an individual touch, `try_edit_notes` supports `velocity` (1–127), `release_velocity` (0–127) and signed `velocity_deviation` (−127 to 127). Deviation allows playback variation, so listen more than once before attributing a difference to velocity. Use `clip_notes` for current note IDs. Keep the same Set open for direct edits and rollback.
 
-For curves, save the verified working copy and call `expression_targets(session,track,clip)`. Choose an untrimmed, single-pass Arrangement MIDI clip. Pass the returned `set_sha` to `stage_expression` along with session, track, clip, dimension, points, bar, bars and intent. Each point has `time` in quarter notes and `value`. Use 2–256 linear points spaced at least 1/960 beat apart.
+For curves, call `save_remix(session)` and `expression_targets(session,track,clip)`. Choose an untrimmed, single-pass Arrangement MIDI clip. Pass the returned `set_sha` to `stage_expression` along with session, track, clip, dimension, points, bar, bars and intent. Each point has `time` in quarter notes and `value`. Use 2–256 linear points spaced at least 1/960 beat apart.
 
 | Dimension | Timing and target | Values |
 | --- | --- | --- |
@@ -274,7 +289,7 @@ For curves, save the verified working copy and call `expression_targets(session,
 
 Start per-note curves at offset zero and include the entire note in the audition. Existing lanes are protected. Only the selected clip's envelope or per-note list is rewritten. The bridge uses the Live 12.4 Set format because the pinned note writer exposes no curve fields. Pitch encoding was cross-checked against [expressive-liveset](https://github.com/swwallowws/expressive-liveset) and local Live files. No additional runtime dependency is needed.
 
-Open the exact returned Set, then call `compare_expression(session,ticket)`. Listen before deciding. Keep in B and save, or reopen A before reverting. Read `expression_targets` again after saving to check stored positions. Readback shows up to 256 points per lane. It does not measure instrument response. Pressure and slide need an instrument and preset that use those dimensions. The bridge leaves mappings and bend ranges alone.
+After the version opens, call `compare_expression(session,ticket)`. Hear both takes and decide. Automatic mode verifies the stored points after the Live save. `expression_targets` shows up to 256 points per lane. Readback cannot measure instrument response. Pressure and slide need an instrument and preset that use those dimensions. The bridge leaves mappings and bend ranges alone.
 
 ### Loading a plug-in and exposing a hidden control
 
@@ -299,7 +314,7 @@ Supported top-level controls include Utility Output and Balance, Reverb Dry/Wet,
 
 Only track-level instances are addressed. Missing slots, ambiguous IDs or names, uninitialized values, overrides and unsupported or curved lanes can appear under `blocked`. A missing slot may require adjusting the control and saving the copy again. A VST comparison also requires sampled movement. A very short pulse can fall between samples. Reopen A and revert if verification fails. No vendor-specific code, arbitrary XML paths, hidden plug-in state edits or new Remote Script are required.
 
-Save the verified working copy in Live before staging an idea. This path reads the saved Live 12.4 XML. Unsaved changes cannot be inferred from it. Each audition creates a new `Automation-…als` beside the saved working copy, sharing its project media. The original and baseline files are never rewritten by the companion. Keep a single controller active and allow time for the Set and plug-ins to reload. Opening a version clears Live’s undo history.
+Call `save_remix(session)` before staging an idea. This workflow reads Live 12.4 XML and follows [automatic saving and switching](#saving-and-switching-sets-on-windows). Each audition creates a sibling Set sharing the project media. Use a single controller and allow time for plug-ins to reload.
 
 1. Run `automation_targets(session, track, device)`. Choose an enabled control. Use the returned `set_sha`, index as `parameter`, exact `name` and **stored units**. For example, existing Utility Output is linear amplitude with 1 at unity. Reverb Dry/Wet uses a fraction. Inspect the bounds for each supported control. The displayed list includes the first 256 events. A negative sentinel encodes the initial value.
 2. Call `stage_device_automation` with that data, `session`, `track`, `device`, `bar`, `bars`, `intent` and `points`. Specify 2–256 linear points in quarter notes from the start of the audition. Match the previous value at each edge. Space points by at least 1/960 beat. Curved targets and ambiguous boundary steps are refused. Unrelated lanes stay in the version. A gain example over two bars of 4/4 follows.
@@ -309,8 +324,8 @@ Save the verified working copy in Live before staging an idea. This path reads t
  {"time":3.25,"value":0.34},{"time":3.875,"value":0.52},{"time":4,"value":1},{"time":8,"value":1}]
 ```
 
-3. Open the exact `open_in_live` file in Live. This file switch is a GUI step. The temporary recorder may mark the Set dirty. Preserve unrelated work and never discard unknown edits. Verify `remix_status` and run `compare_device_automation(session,ticket)`. Listen to both recordings via `hear`. The timing report describes the stored envelope. It cannot establish audio-device latency or plug-in smoothing.
-4. To keep B, call `decision` while B is open, then save B in Live and check `device_automation_timing(session,ticket)`. To reject B, reopen the returned `baseline` file and call `decision` with `revert` or `refine`. A result with `complete=false` needs the specified file switch and a retry. Rollback verifies the complete baseline file, its envelope data and the active parameter. The rejected file stays local. A changed baseline invalidates the comparison.
+3. When `opened=true`, call `compare_device_automation(session,ticket)`. Hear both recordings. The timing report measures the stored envelope. Audio-device latency and plug-in smoothing can affect playback.
+4. Call `decision` with `keep`, `refine` or `revert`. Check kept points via `device_automation_timing(session,ticket)`. In automatic mode the candidate is already saved and rejecting it switches back to the baseline. A changed checkpoint blocks the comparison.
 
 ### Recording a new Utility envelope in real time
 
