@@ -1,5 +1,15 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Nested group, frozen and Session duplication
+
+Live 12.4 Suite on Windows, disposable 16-track derivative of the 132 BPM study. Live's UI was used to create the fixture with two group levels and a frozen Operator. All duplication and rollback used the programmatic bridge. The fixture included one Session audio clip and two Session MIDI clips.
+
+- Full group duplication preserved the four tracks, parent relationships, three Arrangement clips and one Session clip. A separate three-clone batch cleared both views of the new group, copied a track with Session audio intact and cleared only the Session MIDI on a third duplicate. Track order and state matched after rollback.
+- Frozen Porcelain retained Operator, Reverb, Chorus-Ensemble and seven clips. Main solo captures 17addc40 and d7c6b9ed covered bars 1–2 in 5.173 and 5.122 seconds. The raw arrays matched sample for sample. I heard the clone's two pairs of clear high notes. Technical check only. The duplicate was rolled back without thawing the source.
+- For a musical test, I kept Session material in a copy of the rhythm group, cleared the copied Arrangement and wrote a soft kick pickup to the nested Drum Rack at beat 7.6875 from the start. I heard bars 1–2 in context on a0fcc1d1 and eabbeb94. The low tap made the end feel rushed. Revert, medium confidence, 9.811 seconds from last delivery. Capture took 5.094 and 5.112 seconds, zero lag, +0.008 dB, no full-scale samples.
+- Renaming a copied child Session clip blocked rollback before a dependent pan change was reversed. Restoring the test name allowed verified rollback. A separate Simpler trial resolved Volume at index 20 on the duplicate instead of 30 on the source, verified −16 dB and restored the batch.
+- A fresh Codex client ran the documented group example, verified the copied Session slot and new MIDI note and reversed both. Original track state and selection matched the baseline. The saved study and source fixture hashes stayed unchanged.
+
 ## Track cloning, solo and sends
 
 Live 12.4 Suite on Windows, disposable 14-track study, 132 BPM, 4/4. Native Main previews in Codex. I heard the opening eight bars (b15b9131) and then the high Operator reply with its bass alone (828172fc). The temporary two-track solo cleared after capture. The gap after the high bend sounded like a place to test a lower answer.

@@ -8,32 +8,159 @@ from bridge import check_copy
 from listening import digest, require, save
 
 
-def eligible(b, index):
-    path = f"live_set tracks {index}"
-    track, slots = b.read_many(
+def layout(b, index, *, validate=True):
+    """Live lists a group immediately followed by its descendants, even folded."""
+    rows = b.get(
+        "live_set tracks",
+        "name is_foldable is_grouped group_track is_frozen arm implicit_arm can_be_armed solo has_midi_input has_audio_output",
+    )
+    root = edits.at(rows, index)
+    members = [root]
+    parents = {root["$id"]}
+    if root["is_foldable"] is True:
+        for row in rows[index + 1 :]:
+            parent = (row.get("group_track") or {}).get("$id")
+            if parent not in parents:
+                break
+            members.append(row)
+            if row["is_foldable"]:
+                parents.add(row["$id"])
+        require(
+            len(members) > 1
+            and not any(
+                (t.get("group_track") or {}).get("$id") in parents
+                for t in rows[index + len(members) :]
+            ),
+            "Unresolved group membership",
+        )
+    if not validate:
+        return members
+    for row in members:
+        require(
+            type(row["is_foldable"]) is bool and type(row["is_frozen"]) is bool,
+            "Unknown group or freeze state",
+        )
+        require(
+            (
+                row["is_foldable"]
+                or (row["arm"] is False and row.get("implicit_arm") is False)
+            )
+            and row["solo"] is False,
+            "Disarm and unsolo the source and all its children first",
+        )
+        require(
+            not row.get("is_grouped") or (row.get("group_track") or {}).get("$id"),
+            "Unknown group parent",
+        )
+    return members
+
+
+def inspect_track(b, index):
+    """Show the clone boundary without requiring a writable or idle Set."""
+    info = b.inspect(index)
+    members = layout(b, index, validate=False)
+    require(members[0]["$id"] == info["$id"], "Track list changed")
+    info["is_frozen"] = members[0]["is_frozen"]
+    info["group_track"] = members[0]["group_track"]
+    if len(members) > 1:
+        indices = {t["$id"]: index + i for i, t in enumerate(members)}
+        info["members"] = [
+            dict(
+                index=indices[t["$id"]],
+                name=t["name"],
+                parent=indices.get((t.get("group_track") or {}).get("$id")),
+                frozen=t["is_frozen"],
+            )
+            for t in members[1:]
+        ]
+    slots = b.get(edits.ref(info) + " clip_slots", "has_clip")
+    occupied = [(i, t) for i, t in enumerate(slots) if t["has_clip"] is True]
+    info["session_clips"] = [
+        dict(slot=i, **clip)
+        for (i, _), clip in zip(
+            occupied,
+            b.read_many(
+                [
+                    (
+                        edits.ref(t) + " clip",
+                        "name is_midi_clip is_recording is_playing is_triggered",
+                    )
+                    for _, t in occupied
+                ]
+            ),
+            strict=True,
+        )
+    ]
+    return info
+
+
+def slot_data(b, row):
+    slots = b.get(edits.ref(row) + " clip_slots", "has_clip has_stop_button")
+    require(
+        all(type(slot.get("has_clip")) is bool for slot in slots),
+        "Unknown Session slot state",
+    )
+    occupied = [(i, s) for i, s in enumerate(slots) if s["has_clip"]]
+    clips = b.read_many(
         [
             (
-                path,
-                "name is_foldable is_grouped group_track is_frozen arm implicit_arm solo has_midi_input has_audio_output",
-            ),
-            (path + " clip_slots", "has_clip"),
+                edits.ref(s) + " clip",
+                "name color_index muted start_marker end_marker loop_start loop_end looping is_midi_clip is_recording is_playing is_triggered launch_mode launch_quantization",
+            )
+            for _, s in occupied
         ]
     )
-    require(
-        track["is_foldable"] is False and track["is_frozen"] is False,
-        "Clone a single unfrozen audio or MIDI track, not a group",
+    for (i, _), clip in zip(occupied, clips, strict=True):
+        require(
+            all(
+                clip.get(k) is False
+                for k in ("is_recording", "is_playing", "is_triggered")
+            )
+            and type(clip.get("is_midi_clip")) is bool
+            and "$id" in clip,
+            "Stop Session playback, recording and queued clips before cloning",
+        )
+        clip["slot"] = i
+    content(b, clips)
+    return dict(
+        stops=digest([x.get("has_stop_button") for x in slots]),
+        data=digest(musical_data(clips)),
+        clips=[dict(slot=c["slot"], id=c["$id"]) for c in clips],
     )
-    require(
-        track["arm"] is False
-        and not track.get("implicit_arm")
-        and track["solo"] is False,
-        "Disarm and unsolo the source first",
+
+
+def content(b, clips):
+    b.populate(
+        [
+            (
+                c,
+                "content",
+                edits.ref(c),
+                None
+                if c["is_midi_clip"]
+                else "file_path gain pitch_coarse pitch_fine warping warp_mode",
+            )
+            for c in clips
+        ]
     )
-    require(
-        all(slot["has_clip"] is False for slot in slots),
-        "Cloning tracks containing Session clips is unsupported. Use an Arrangement-only source.",
+    b.populate(
+        [
+            (c, "markers", edits.ref(c) + " warp_markers", "beat_time sample_time")
+            for c in clips
+            if not c["is_midi_clip"] and c["content"].get("warping") is True
+        ]
     )
-    return track
+
+
+def preflight(b, index, clips, session):
+    members = layout(b, index)
+    slots = [slot_data(b, r) for r in members]
+    frozen = any(t["is_frozen"] for t in members)
+    require(
+        not frozen or (clips == "all" and session == "all"),
+        "Frozen tracks need a full clone. Unfreeze the copy in Live before clearing material.",
+    )
+    return members, slots
 
 
 def musical_data(value):
@@ -97,8 +224,7 @@ def matching_sound(a, b):
     )
 
 
-def describe(b, index):
-    row = eligible(b, index)
+def describe(b, index, row):
     info = b.inspect(index)
     require(row["$id"] == info["$id"], "Track list changed")
     path = edits.ref(row)
@@ -110,40 +236,120 @@ def describe(b, index):
         (info, key, path + " mixer_device " + key, "value automation_state")
         for key in ("volume", "panning")
     )
-    for clip in info["clips"]:
-        require(clip["is_recording"] is False, "Recording clip")
-        jobs.append(
-            (
-                clip,
-                "content",
-                edits.ref(clip),
-                None
-                if clip["is_midi_clip"]
-                else "file_path gain pitch_coarse pitch_fine warping warp_mode",
-            )
-        )
     b.populate(jobs)
     samplers.fingerprint_samples(b, [info])
     banks = optional_envelopes(info["devices"])
-    b.populate(
-        [
-            (c, "markers", edits.ref(c) + " warp_markers", "beat_time sample_time")
-            for c in info["clips"]
-            if not c["is_midi_clip"] and c["content"].get("warping") is True
-        ]
-    )
     clips = info.pop("clips")
+    require(all(c["is_recording"] is False for c in clips), "Recording clip")
+    content(b, clips)
     info.pop("name")
+    parent = row.get("group_track") or {}
+    route = info.get("output_routing_type")
+    # A new group has a different Live-generated track number and display name.
+    if (
+        parent.get("$id")
+        and isinstance(route, dict)
+        and route.get("display_name") == parent.get("name")
+    ):
+        info["output_routing_type"] = {"parent": True}
     return dict(
         id=row["$id"],
         banks=banks,
-        group=(row.get("group_track") or {}).get("$id"),
+        group=parent.get("$id"),
+        frozen=row["is_frozen"],
+        folder=row["is_foldable"],
         sound=digest(musical_data(info)),
         content=digest(musical_data(clips)),
         clips=[c["$id"] for c in clips],
+        session=slot_data(b, row),
         name=row["name"],
         devices=[d["name"] for d in info["devices"]],
     )
+
+
+def branch(b, index):
+    nodes = [describe(b, index + i, r) for i, r in enumerate(layout(b, index))]
+    return dict(
+        id=nodes[0]["id"],
+        nodes=nodes,
+        devices=nodes[0]["devices"],
+        name=nodes[0]["name"],
+        clips=[clip for n in nodes for clip in n["clips"]],
+        banks=[bank for n in nodes for bank in n["banks"]],
+    )
+
+
+def verify_tree(original, new, arrangement=True, session=True):
+    require(len(original["nodes"]) == len(new["nodes"]), "Incomplete group copy")
+    mapping = {x["id"]: y["id"] for x, y in zip(original["nodes"], new["nodes"])}
+
+    def clip_ids(tree):
+        return set(tree["clips"]) | {
+            clip["id"] for n in tree["nodes"] for clip in n["session"]["clips"]
+        }
+
+    require(
+        clip_ids(original).isdisjoint(clip_ids(new)), "Duplicate refers to source clip"
+    )
+    for x, y in zip(original["nodes"], new["nodes"]):
+        require(
+            y["group"] == mapping.get(x["group"], x["group"])
+            and y["folder"] == x["folder"]
+            and y["frozen"] == x["frozen"]
+            and matching_sound(x, y),
+            f"Clone routing, freeze state or device mismatch on {x['name']}",
+        )
+        require(
+            y["content"] == x["content"] if arrangement else not y["clips"],
+            "Arrangement clone mismatch",
+        )
+        require(
+            y["session"]["stops"] == x["session"]["stops"]
+            and (
+                y["session"]["data"] == x["session"]["data"]
+                if session
+                else not y["session"]["clips"]
+            ),
+            "Session clone mismatch",
+        )
+
+
+def guard_sessions(b, tx):
+    # The legacy Arrangement fingerprint omits Session slots. Check every
+    # copied member before reversing even the last dependent mixer edit.
+    for step in tx["steps"]:
+        if step["spec"]["kind"] != "clone":
+            continue
+        nodes = step["after"].get("nodes", [])
+        current = b.read_many(
+            [("id " + str(n["id"]), "group_track is_frozen is_foldable") for n in nodes]
+        )
+        for node, live in zip(nodes, current, strict=True):
+            require(
+                live["$id"] == node["id"]
+                and live["is_frozen"] == node["frozen"]
+                and live["is_foldable"] == node["folder"]
+                and (live.get("group_track") or {}).get("$id") == node["group"],
+                "Clone membership or freeze state changed",
+            )
+            row = {"$id": node["id"]}
+            require(
+                slot_data(b, row) == node["session"],
+                "Cloned Session material changed. Inspect before rollback.",
+            )
+
+
+def simpler_index(b, spec):
+    """Resolve a shared Simpler control after Live hides its optional banks."""
+    info = edits.parameters(b, spec["track"], spec["device"])
+    matches = [p for p in info["parameters"] if p["name"] == spec["name"]]
+    require(
+        info["device"]["class_name"] == samplers.SIMPLER
+        and len(matches) == 1
+        and all(matches[0][k] == v for k, v in spec["simpler_source"].items()),
+        "Simpler control unavailable, ambiguous or changed on the clone. Inspect the copy first.",
+    )
+    return matches[0]["index"]
 
 
 def ids(b):
@@ -151,23 +357,34 @@ def ids(b):
 
 
 def snapshot(b, spec):
-    original = describe(b, spec["track"])
-    require(original["id"] == spec["source_id"], "Source moved")
+    original = branch(b, spec["track"])
+    require(
+        [n["id"] for n in original["nodes"]] == spec["source_ids"]
+        and digest(
+            [(n["id"], n["frozen"], n["folder"], n["group"]) for n in original["nodes"]]
+        )
+        == spec["layout_revision"]
+        and digest([n["session"] for n in original["nodes"]])
+        == spec["session_revision"],
+        "Source membership or Session material changed",
+    )
     return dict(source=original, tracks=ids(b))
 
 
 def owned(b, step):
-    index = step["spec"]["track"] + 1
+    width = len(step["spec"]["source_ids"])
+    index = step["spec"]["track"] + width
     expected = step["before"]["tracks"]
     current = ids(b)
+    inserted = current[index : index + width]
     require(
-        len(current) == len(expected) + 1
-        and current[:index] + current[index + 1 :] == expected
-        and current[index] not in expected
-        and current[index] == step.get("owned", current[index]),
+        len(inserted) == width
+        and current[:index] + current[index + width :] == expected
+        and set(inserted).isdisjoint(expected)
+        and inserted == step.get("owned_ids", inserted),
         "Unexpected track insertion or changed track order",
     )
-    return index, current[index]
+    return index, inserted
 
 
 def duplicate(b, step):
@@ -175,49 +392,68 @@ def duplicate(b, step):
     original = step["before"]["source"]
     with upstream.playhead_put_back(), upstream.arms_put_back():
         edits.call(b, "live_set", "duplicate_track", spec["track"])
-        index, step["owned"] = owned(b, step)
-        new = describe(b, index)
+        index, step["owned_ids"] = owned(b, step)
+        step["owned"] = step["owned_ids"][0]
+        new = branch(b, index)
         require(
-            new["id"] == step["owned"]
-            and matching_sound(new, original)
-            and all(new[k] == original[k] for k in ("content", "group"))
-            and set(new["clips"]).isdisjoint(original["clips"]),
-            "Native clone differs from source. Inspect the new track.",
+            [n["id"] for n in new["nodes"]] == step["owned_ids"],
+            "Unexpected clone membership",
         )
-        target = "id " + str(step["owned"])
-        if spec["clips"] == "empty":
-            for clip_id in reversed(new["clips"]):
-                edits.call(b, target, "delete_clip", upstream.ref("id " + str(clip_id)))
-        edits.set_value(b, target, spec["name"], "name")
-    after = describe(b, index)
+        verify_tree(original, new)
+        for node in new["nodes"]:
+            target = "id " + str(node["id"])
+            if spec["clips"] == "empty":
+                for clip_id in reversed(node["clips"]):
+                    edits.call(
+                        b, target, "delete_clip", upstream.ref("id " + str(clip_id))
+                    )
+            if spec["session_clips"] == "empty":
+                for clip in node["session"]["clips"]:
+                    slot = target + " clip_slots " + str(clip["slot"])
+                    require(
+                        b.get(slot + " clip", "name")["$id"] == clip["id"],
+                        "Session clip changed",
+                    )
+                    edits.call(b, slot, "delete_clip")
+        edits.set_value(b, "id " + str(step["owned"]), spec["name"], "name")
+    after = branch(b, index)
     require(
         after["name"] == spec["name"]
-        and matching_sound(after, original)
-        and after["id"] == step["owned"]
-        and after["group"] == original["group"]
-        and (
-            not after["clips"]
-            if spec["clips"] == "empty"
-            else after["content"] == original["content"]
-        ),
+        and [n["id"] for n in after["nodes"]] == step["owned_ids"],
         "Clone readback mismatch",
     )
-    require(describe(b, spec["track"]) == original, "Source changed during duplication")
+    verify_tree(original, after, spec["clips"] == "all", spec["session_clips"] == "all")
+    require(branch(b, spec["track"]) == original, "Source changed during duplication")
     if step["view"].get("detail_clip"):
         current = b.state()
-        if (
-            current["view"].get("detail_clip")
-            and current["view"]["detail_clip"]["$id"] in new["clips"]
-        ):
-            current["view"] = step["view"]
-            b.verify_restore(current)
+        current["view"] = step["view"]
+        b.verify_restore(current)
     return after
 
 
 def remove(b, step):
+    if "owned_ids" not in step:
+        # Previous batches only supported single unfrozen tracks with empty slots.
+        step = dict(
+            step,
+            owned_ids=[step["owned"]],
+            spec=dict(step["spec"], source_ids=[step["spec"]["source_id"]]),
+        )
+        index, _ = owned(b, step)
+        current = branch(b, index)
+        row = current["nodes"][0]
+        require(
+            len(current["nodes"]) == 1
+            and not row["session"]["clips"]
+            and not row["frozen"]
+            and all(row.get(k) == v for k, v in step["after"].items()),
+            "Legacy clone changed",
+        )
+        step["after"] = current
     index, _ = owned(b, step)
     require(
-        describe(b, index) == step["after"], "Clone changed. Inspect before rollback."
+        branch(b, index) == step["after"],
+        "Clone or Session material changed. Inspect before rollback.",
     )
     with upstream.playhead_put_back(), upstream.arms_put_back():
         edits.call(b, "live_set", "delete_track", index)

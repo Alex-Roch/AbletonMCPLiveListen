@@ -338,7 +338,7 @@ def test_strip_only_clone_clips(clone_session):
 def test_clone_preflight_guards(clone_session):
     b, sim, call = clone_session
     t = sim.song.tracks[1]
-    for key in ("arm", "is_foldable", "is_frozen", "solo"):
+    for key in ("arm", "is_foldable", "solo"):
         setattr(t, key, True)
         with pytest.raises(ToolError):
             call(operations=[CLONE])
@@ -348,7 +348,8 @@ def test_clone_preflight_guards(clone_session):
     t.mixer_device.sends[0].automation_state = 1
     with pytest.raises(ToolError, match="automated"):
         call(operations=[CLONE, SEND])
-    t.clip_slots[0].has_clip = True
+    t.clip_slots[0].create_clip(4)
+    t.clip_slots[0].clip.is_triggered = True
     with pytest.raises(ToolError, match="Session"):
         call(operations=[CLONE])
     assert not list(b.folder.iterdir())
@@ -360,10 +361,124 @@ def test_clone_session_material_blocks_delete(clone_session):
         operations=[CLONE], dry_run=False, revision=call(operations=[CLONE])["revision"]
     )
     assert r["verified"], r
-    sim.song.tracks[2].clip_slots[0].has_clip = True
+    slot = sim.song.tracks[2].clip_slots[0]
+    slot.create_clip(4)
+    slot.clip.is_triggered = False
     with pytest.raises(ToolError, match="Session"):
         call("rollback", ticket=r["ticket"])
     assert len(sim.song.tracks) == 4
+
+
+@pytest.mark.parametrize("mode", ["all", "empty"])
+def test_session_only_and_stale_plan(clone_session, mode):
+    b, sim, call = clone_session
+    source = sim.song.tracks[1]
+    slot = source.clip_slots[1]
+    slot.create_clip(4)
+    slot.clip.is_triggered = False
+    slot.clip.name = "Live source"
+    ops = [dict(CLONE, clips="empty", session_clips=mode)]
+    plan = call(operations=ops)
+    assert plan["plan"][0]["occupied_slots"] == 1
+    slot.clip.name = "Revised"
+    with pytest.raises(ToolError, match="Stale"):
+        call(operations=ops, dry_run=False, revision=plan["revision"])
+    result = call(
+        operations=ops, dry_run=False, revision=call(operations=ops)["revision"]
+    )
+    assert result["verified"], result
+    copied = sim.song.tracks[2].clip_slots[1]
+    assert copied.has_clip == (mode == "all")
+    if copied.has_clip:
+        assert copied.clip.name == "Revised" and copied.clip is not slot.clip
+        copied.clip.name = "External change"
+        with pytest.raises(ToolError, match="Session"):
+            call("rollback", ticket=result["ticket"])
+        copied.clip.name = "Revised"
+    assert call("rollback", ticket=result["ticket"])["verified"]
+    assert slot.has_clip and slot.clip.name == "Revised"
+
+
+def test_frozen_duplicate_stays_frozen(clone_session):
+    b, sim, call = clone_session
+    sim.song.tracks[1].is_frozen = True
+    with pytest.raises(ToolError, match="Frozen"):
+        call(operations=[dict(CLONE, clips="empty")])
+    with pytest.raises(ToolError, match="Frozen"):
+        call(operations=[CLONE, dict(MORE, track="echo")])
+    r = call(
+        operations=[CLONE], dry_run=False, revision=call(operations=[CLONE])["revision"]
+    )
+    assert r["verified"] and sim.song.tracks[2].is_frozen
+    assert call("rollback", ticket=r["ticket"])["verified"]
+    assert sim.song.tracks[1].is_frozen
+
+
+def test_nested_group_aliases_and_session_conflict(clone_session, monkeypatch):
+    b, sim, call = clone_session
+    group, inner, child = sim.song.tracks
+    for t in (group, inner):
+        t.is_foldable = True
+        t.has_midi_input = False
+        t.devices = []
+    inner.is_grouped = child.is_grouped = True
+    inner.group_track = group
+    child.group_track = inner
+    child.has_midi_input = True
+    child.has_audio_input = False
+    child.clip_slots = copy.deepcopy(inner.clip_slots)
+    child.clip_slots[0].create_clip(4)
+    child.clip_slots[0].clip.is_triggered = False
+
+    def duplicate(song, index):
+        assert index == 0
+        song.tracks.extend(copy.deepcopy(song.tracks))
+
+    def remove(song, index):
+        assert index == 3
+        del song.tracks[index : index + 3]
+
+    monkeypatch.setattr(type(sim.song), "duplicate_track", duplicate)
+    monkeypatch.setattr(type(sim.song), "delete_track", remove)
+    root = dict(
+        CLONE, track=0, member_aliases={"lead": 2}, clips="empty", session_clips="all"
+    )
+    with pytest.raises(ToolError, match="child"):
+        call(operations=[dict(root, member_aliases={"lead": 3})])
+    ops = [root, MORE, dict(SEND, track="lead")]
+    plan = call(operations=ops)
+    assert plan["aliases"] == {"echo": 3, "lead": 5}
+    assert plan["plan"][0]["tracks"] == 3
+    assert plan["plan"][0]["occupied_slots"] == 1
+    stamp = b.fingerprint()
+    r = call(operations=ops, dry_run=False, revision=plan["revision"])
+    assert r["verified"], r
+    leaf = sim.song.tracks[5]
+    assert leaf.group_track is sim.song.tracks[4] and len(leaf.arrangement_clips) == 2
+    assert leaf.mixer_device.sends[0].value == 0.53
+    leaf.clip_slots[0].clip.muted = True
+    with pytest.raises(ToolError, match="Session"):
+        call("rollback", ticket=r["ticket"])
+    assert leaf.mixer_device.sends[0].value == 0.53
+    leaf.clip_slots[0].clip.muted = False
+    assert call("rollback", ticket=r["ticket"])["verified"]
+    assert b.fingerprint() == stamp
+
+
+def test_clone_simpler_index_requires_unique_unchanged_control(monkeypatch):
+    param = dict(name="Volume", min=-36, max=36, value=-12, is_quantized=False)
+    data = dict(
+        device=dict(class_name="OriginalSimpler"), parameters=[dict(param, index=20)]
+    )
+    monkeypatch.setattr(api.edits, "parameters", lambda *args: data)
+    spec = dict(track=2, device=0, parameter=30, name="Volume", simpler_source=param)
+    assert api.track_ops.simpler_index(None, spec) == 20
+    data["parameters"].append(dict(param, index=30))
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        api.track_ops.simpler_index(None, spec)
+    data["parameters"] = [dict(param, index=20, value=-11)]
+    with pytest.raises(RuntimeError, match="changed"):
+        api.track_ops.simpler_index(None, spec)
 
 
 @pytest.mark.parametrize("fault", [ValueError, asyncio.CancelledError])

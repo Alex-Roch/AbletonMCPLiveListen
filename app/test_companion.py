@@ -214,6 +214,9 @@ def test_stdio():
                 tools = await session.list_tools()
                 names = {t.name for t in tools.tools}
                 schemas = {t.name: t.input_schema for t in tools.tools}
+                clone = schemas["compose_batch"]["$defs"]["Clone"]
+                assert {"member_aliases", "session_clips"} <= clone["properties"].keys()
+                assert "session_clips" not in clone["required"]
                 for schema in (
                     schemas["try_midi"],
                     schemas["compose_batch"]["$defs"]["Part"],

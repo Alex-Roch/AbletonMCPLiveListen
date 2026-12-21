@@ -121,6 +121,8 @@ class Clone(Operation):
     alias: Alias
     name: str = Field(min_length=1, max_length=64)
     clips: Literal["empty", "all"]
+    session_clips: Literal["empty", "all"] | None = None
+    member_aliases: dict[Alias, Index] = Field(default_factory=dict)
     automation: Literal["preserve"]
 
 
@@ -206,7 +208,9 @@ def setting(item, index):
 
 
 def expand(b, song, operations, mode):
-    tracks = b.get("live_set tracks", "name has_midi_input has_audio_output")
+    tracks = b.get(
+        "live_set tracks", "name has_midi_input has_audio_output is_frozen is_foldable"
+    )
     aliases = {}
     intervals = {}
     specs = []
@@ -228,36 +232,85 @@ def expand(b, song, operations, mode):
                     edits.at(tracks, index)
             out = []
             label = tracks[index]["name"] if isinstance(target, int) else target
+            origin = cloned.get(index, index)
+            if (
+                origin is not None
+                and origin < len(tracks)
+                and tracks[origin].get("is_frozen") is True
+            ):
+                require(
+                    isinstance(item, (Clone, Setting, Send)),
+                    "Frozen track. Unfreeze the copy before editing devices or MIDI.",
+                )
             if isinstance(item, Clone):
-                require(len(specs) == len(cloned), "Put all clone operations first")
+                require(
+                    all(s["kind"] == "clone" for s in specs),
+                    "Put all clone operations first",
+                )
                 require(
                     item.alias not in aliases and item.name.strip(),
                     "Give the clone a unique alias and a name",
                 )
-                source = track_ops.eligible(b, index)
-                virtual = len(tracks) + len(aliases)
-                aliases[item.alias] = virtual
-                cloned[virtual] = index
+                session_mode = item.session_clips or item.clips
+                members, slots = track_ops.preflight(b, index, item.clips, session_mode)
+                width = len(members)
+                source_ids = [r["$id"] for r in members]
+                require(
+                    not any(s["source_ids"][0] in source_ids[1:] for s in specs),
+                    "Clone parent groups before cloning their children",
+                )
                 position = order.index(index)
-                order.insert(position + 1, virtual)
+                require(
+                    order[position : position + width]
+                    == list(range(index, index + width)),
+                    "Source group changed",
+                )
+                virtual = len(order)
+                aliases[item.alias] = virtual
+                for alias, original in item.member_aliases.items():
+                    require(
+                        alias not in aliases and index < original < index + width,
+                        "Use a unique alias and the original index of a child in this group",
+                    )
+                    aliases[alias] = virtual + original - index
+                order[position + width : position + width] = range(
+                    virtual, virtual + width
+                )
+                for j, row_source in enumerate(members):
+                    cloned[virtual + j] = index + j
+                    if item.clips == "empty" or row_source["is_foldable"]:
+                        intervals[virtual + j] = []
+                    else:
+                        clips = b.get(
+                            edits.ref(row_source) + " arrangement_clips", CLIP
+                        )
+                        intervals[virtual + j] = [
+                            (c["start_time"], c["end_time"]) for c in clips
+                        ]
                 out.append(
                     dict(
                         kind="clone",
                         track=position,
-                        source_id=source["$id"],
+                        source_ids=source_ids,
+                        layout_revision=digest(
+                            [
+                                (
+                                    r["$id"],
+                                    r["is_frozen"],
+                                    r["is_foldable"],
+                                    (r.get("group_track") or {}).get("$id"),
+                                )
+                                for r in members
+                            ]
+                        ),
+                        session_revision=digest(slots),
                         name=item.name,
                         alias=item.alias,
                         clips=item.clips,
+                        session_clips=session_mode,
                         automation=item.automation,
                     )
                 )
-                if item.clips == "empty":
-                    intervals[virtual] = []
-                else:
-                    clips = b.get(edits.ref(source) + " arrangement_clips", CLIP)
-                    intervals[virtual] = [
-                        (c["start_time"], c["end_time"]) for c in clips
-                    ]
                 deferred.append(
                     f"{number}: verify native duplicate, routing and copied devices"
                 )
@@ -276,7 +329,7 @@ def expand(b, song, operations, mode):
                 )
                 if new:
                     require(item.alias not in aliases, "Duplicate alias")
-                    index = len(tracks) + len(aliases)
+                    index = len(order)
                     aliases[item.alias] = index
                     order.append(index)
                     label = item.alias
@@ -398,9 +451,17 @@ def expand(b, song, operations, mode):
                         value=p.value,
                     )
                     if not isinstance(target, str) or index in cloned:
-                        edits.prepare(
+                        checked = edits.prepare(
                             b, dict(spec, track=cloned.get(index, index)), None
                         )
+                        if (
+                            index in cloned
+                            and checked["device"]["class_name"] == samplers.SIMPLER
+                        ):
+                            spec["simpler_source"] = {
+                                k: checked["parameter"][k]
+                                for k in ("name", "min", "max", "is_quantized", "value")
+                            }
                     out.append(spec)
                 if isinstance(target, str):
                     deferred.append(
@@ -428,6 +489,10 @@ def expand(b, song, operations, mode):
             if isinstance(item, Clone):
                 row.update(
                     alias=item.alias,
+                    tracks=width,
+                    frozen=any(m["is_frozen"] for m in members),
+                    session_clips=session_mode,
+                    occupied_slots=sum(len(q["clips"]) for q in slots),
                     clips=item.clips,
                     name=item.name,
                     source_index=item.track,
@@ -483,6 +548,7 @@ def write_setting(b, step, inverse=False):
 def restore(b, tx):
     ensure(b, tx, tx["state"])
     check_colors(b, tx)
+    track_ops.guard_sessions(b, tx)
     for step in reversed(tx["steps"]):
         if step["spec"]["kind"] == "clone":
             ensure(b, tx, step["state"])
@@ -502,6 +568,7 @@ def resolve(b, tx, choice):
     check_colors(b, tx)
     if choice != "keep":
         return restore(b, tx)
+    track_ops.guard_sessions(b, tx)
 
 
 def check_colors(b, tx):
@@ -529,6 +596,9 @@ def snapshot(b, tx, spec, song):
         row["before"] = list(address(b, spec))
     else:
         span = section(song, spec.get("bar", 1), spec.get("bars", 1))
+        if "simpler_source" in spec:
+            spec["source_parameter"] = spec["parameter"]
+            spec["parameter"] = track_ops.simpler_index(b, spec)
         row["before"] = edits.prepare(b, spec, span)
         if "samples_revision" in spec:
             require(
@@ -559,6 +629,9 @@ def commit_step(b, step):
             )
         out.update(
             name=after["name"],
+            tracks=len(after["nodes"]),
+            session_clips=sum(len(n["session"]["clips"]) for n in after["nodes"]),
+            frozen=any(n["frozen"] for n in after["nodes"]),
             alias=spec["alias"],
             clips=len(after["clips"]),
             devices=after["devices"],
@@ -572,6 +645,8 @@ def commit_step(b, step):
         out.update(clip_id=step["clip"], notes=len(spec["notes"]), bar=spec["bar"])
     if spec["kind"] == "parameter":
         p = step["after"]
+        if "source_parameter" in spec:
+            out.update(source_index=spec["source_parameter"], index=spec["parameter"])
         out.update(
             name=p["name"],
             value=p["value"],
@@ -662,6 +737,8 @@ async def run(
         [
             request,
             [spec.get("samples_revision") for spec in specs],
+            [spec.get("session_revision") for spec in specs],
+            [spec.get("layout_revision") for spec in specs],
             s["$id"],
             str(b.expected),
             stat.st_size,
@@ -727,6 +804,7 @@ async def run(
         position = "final readback"
         ensure(b, tx, tx["state"])
         check_colors(b, tx)
+        track_ops.guard_sessions(b, tx)
         result = dict(
             ticket=ticket,
             mode=mode,

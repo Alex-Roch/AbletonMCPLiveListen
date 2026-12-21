@@ -393,11 +393,11 @@ async def remix_status(overview: bool = False) -> dict:
 async def inspect_set(
     devices: bool = False, detail: bool = False, track: int | None = None
 ) -> dict:
-    """Overview with clip counts and beat spans. Supply track for clips, sends and routing or detail for full state. devices adds browser."""
+    """Overview with Arrangement counts and beat spans. Supply track for Session slots, freeze state, group members, clips, sends and routing. devices adds browser."""
     async with lock:
         b = live()
         if track is not None:
-            return b.inspect(track=track)
+            return track_ops.inspect_track(b, track)
         result = b.inspect()
         if not detail:
             result = efficient.overview(result)
@@ -551,7 +551,7 @@ async def compose_batch(
     bar: int = 1,
     bars: int = 2,
 ) -> dict:
-    """Write editable parts or mix one A/B pair (bar,bars = listen window). Dry run then resend same plan and request_id with dry_run=false and revision. Put clones first. All indices refer to pre-batch tracks (zero-based). Address new tracks by alias. Clone with clips=all or empty and automation=preserve. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes. Repeat makes adjacent clips. Patch by note IDs. Controls and sends use exact names, indices and raw values. Set tempo BPM (compose only), volume 0..1, pan -1..1, solo boolean. Listen after composing. Rollback via ticket in unchanged Set. Mix needs hear + decision."""
+    """Compose without recording or mix one A/B pair (bar,bars). Dry run then resend same plan and request_id with dry_run=false and revision. Put clones first. Use original zero-based track indices or earlier aliases. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes. Patch by note IDs. Controls and sends use exact names, indices and raw values. Set tempo BPM (compose only), volume 0..1, pan -1..1, solo boolean. Listen after composing. Rollback via ticket in unchanged Set. Mix needs hear + decision."""
     async with lock:
         b = bind(live(), session)
         return await composition.run(

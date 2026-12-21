@@ -54,7 +54,7 @@ Pass this to `compose_batch` on a verified 4/4 copy with Operator available. Sub
 | `set` | Use field and value. Tempo is BPM without a track in Compose only. For a track use volume 0–1, pan −1 to 1, mute or solo booleans, name or color_index 0–69. |
 | `controls` | Track, zero-based device and up to 24 parameters with exact index, name and raw value from `device_parameters`. Use enabled, unautomated controls, including Device On where exposed. |
 | `effect` | Append a supported stock audio effect to a track. Inspect controls after loading. |
-| `clone` | Copy a track with Live's native Duplicate Track. Specify name, alias, clips (`all` or `empty`) and automation (`preserve`). Put clones first. |
+| `clone` | Copy an audio/MIDI track or a nested group with Live's native Duplicate Track. Specify name, alias, clips (`all` or `empty`) and automation (`preserve`). Put clones first, parents before their children. |
 | `send` | Set a track send by exact name and zero-based index from `inspect_set(track=...)`. Raw level 0–1. Automated or disabled sends are refused. |
 
 ### Reuse a sound, solo it and set its space
@@ -74,8 +74,19 @@ These example operations add a quiet response on the study's Operator chain. Ada
 ```
 
 - All numeric inputs refer to the **pre-batch track order**. Live inserts each duplicate immediately after its source. Further clones of the same source go closest to it. Use aliases in that batch. Read the returned final indices and refresh the overview before later operations.
-- Use an unfrozen, unarmed, unsoloed audio or MIDI track with no Session clips. Groups and return tracks cannot be cloned. Both modes keep the native device chain, mixer, routing and track automation. `all` copies Arrangement clips. `empty` removes clips only from the duplicate, including their clip envelopes. Audio clips share their existing media. Automation stripping is unsupported.
-- The bridge compares exposed controls, samples, timing and content. It cannot prove equality of hidden plug-in state or every automation lane. Some Simpler duplicates expose fewer pitch and filter envelope controls. AMLL warns on the observed difference involving complete, unautomated envelope banks. Inspect controls again before editing the clone. If duplication or verification fails midway, check the reported recovery state before proceeding. The bridge leaves uncertain material for inspection.
+- Start stopped with the source and all children disarmed and unsoloed. Stop Session playback and queued clips. `inspect_set(track=...)` includes the selected track's Session clips, freeze state and parent, plus descendant indices for groups. Returns and Main are outside the numbered track list.
+- `clips` applies to both Arrangement and Session by default. Override `session_clips` with `all` or `empty` to separate them. Emptying affects only the corresponding clips and clip envelopes on the duplicate. The native chain, mixer, routing and track automation are retained. Audio clips share media. Frozen tracks and groups containing them require full copies and stay frozen. Unfreeze the copy in Live for MIDI or device edits.
+- For a group, address copied members by mapping aliases to their **original absolute track indices**. The example below copies tracks 11–14, including the subgroup at 13, keeps Session slots and writes to the cloned child of that subgroup. Substitute your own indices and notes. This is one `operations` array for `compose_batch`.
+
+```json
+[
+  {"op":"clone","track":11,"alias":"drums","name":"Drum copy","clips":"empty","session_clips":"all","automation":"preserve","member_aliases":{"pulse":14}},
+  {"op":"part","track":"pulse","name":"Last pickup","bar":1,"bars":2,"notes":[[36,7.6875,0.16,75]]}
+]
+```
+
+Check the final alias indices after inserting multiple copies. A copied group is removed as a unit on rollback. The bridge first checks the member IDs, grouping, freeze state and Session content. A changed Session clip blocks reversal before dependent mixer edits are touched. Session copying does not launch clips or add a Session recording workflow.
+The bridge compares exposed controls, samples, timing and content. Hidden plug-in state and every automation lane cannot be verified. Some Simpler duplicates expose fewer pitch and filter envelope controls. AMLL warns on the observed difference involving complete, unautomated envelope banks. Within a batch it resolves shared top-level Simpler controls on a clone by unique name, bounds, quantization and source value. A changed index is reported. Missing or ambiguous controls stop the edit. Inspect again before later changes. If duplication or verification fails midway, check the reported recovery state before proceeding. The bridge leaves uncertain material for inspection.
 
 Up to 32 operations and 64 expanded steps per request. The revision covers the request, open Set identity, file metadata, visible state and input sample fingerprints. Inspect target indices and names, especially for duplicate names. Keep hands off Live. Browser availability, opaque plug-in state and concurrent UI actions limit what can be checked in advance.
 
@@ -373,7 +384,7 @@ Supported top-level controls include Utility Output and Balance, Reverb Dry/Wet,
 #### Working with an unfamiliar plug-in
 
 1. Prefer `favorite_devices()`. This reads Live 12 collection XMP and the most recent local plug-in database checkpoint. It lists possible matches by device name, including the parent device for .adv presets. Verify the actual instance and format. The index can be stale and does not establish licensing or the active preset. Set `AMLL_LIBRARY` to the User Library folder if detection fails. The bridge never scans binaries, authorizes a plug-in or changes the collection.
-2. Inspect the loaded top-level device using `device_parameters`. Look at the current value, `$display`, original name, availability and automation state. For a missing knob use [Live Configure](https://www.ableton.com/en/live-manual/12/working-with-instruments-and-effects/#plug-in-configure-mode) on the copy, move the control in the plug-in, exit Configure, save and rescan. A mapped top-level Rack Macro can expose a nested control. Check everything assigned to that macro. Controls private to the plug-in GUI remain unavailable.
+2. Inspect the loaded top-level device using `device_parameters`. Look at the current value, `$display`, original name, availability and automation state. For a missing knob use [Live Configure](https://www.ableton.com/en/live-manual/12/using-plug-ins/#plug-in-configure-mode) on the copy, move the control in the plug-in, exit Configure, save and rescan. A mapped top-level Rack Macro can expose a nested control. Check everything assigned to that macro. Controls private to the plug-in GUI remain unavailable.
 3. For a static trial, call `parameter_scale` and pass one returned raw value to `try_parameter`. VSTs sometimes report a switch as a continuous float. Inspect the displayed choices and avoid interpolating switches. A readout can have a nonlinear scale. Prefer a small audible trial. Return to A if the intended effect is unclear.
 4. For an envelope, use the saved units from `automation_targets` and the version procedure below. The bridge matches configured VST2/VST3 float slots by saved plug-in, unique control name, parameter ID and automation target. It accepts a normalized internal range and a finite increasing saved range. Never infer the saved range from the displayed text. For example, kHs Attack at raw 0.5 shows 0% and has a saved value of 0. Wider Amount at raw 0.5 shows 100% and stores 0.5.
 
