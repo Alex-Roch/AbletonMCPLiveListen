@@ -24,6 +24,10 @@ For a new rhythmic sketch on a verified empty 4/4 copy with Operator, use these 
 
 For a remix, read the bass roots and sampler paths. Mute only the old rhythm voices using set with field mute and value true. Add a Drum Rack part with pads (note, name, path), a bass part and its controls together. Write separate clips for fills or repeats. Use patch by note ID for existing notes. Hear four bars, then check the landing. Keep the batch by leaving it in place or rollback(session,ticket) before further edits. Record the judgment in the response.
 
+To reuse a sound, put clone operations first in compose_batch. For example, `{"op":"clone","track":9,"alias":"reply","name":"Soft echo","clips":"empty","automation":"preserve"}` copies a track with its devices and track automation. Use clips="all" to keep Arrangement clips. Check eligibility in the dry run. Numeric tracks always use the pre-batch order. Target new tracks by alias within the batch, then refresh the overview. Check warnings and re-read exposed controls on the clone.
+
+Use listen_preview with solo=[9,13] to hear an interaction through Main temporarily. Start with solos clear. Use set with field solo only for a persistent change. Judge the result in the whole mix. For a send, read inspect_set(track=...) and supply op="send", track, zero-based index, exact name and raw value 0–1.
+
 For a targeted comparison, inspect device_parameters first. Use try_parameter for one control, or compose_batch with mode="mix", bar=1, bars=2 and a controls operation for related changes. Give the exact device index and parameters with index, name and raw value. Check automation and units. For a hidden control use an exposed macro or Live Configure. Hear both sides via hear(session,ticket=...), then decision with choice, heard and confidence. Revert ambiguous changes. Review 8–16 bars at boundaries. Use save_remix only on the confirmed working copy.
 
 ## Recovery

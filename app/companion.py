@@ -34,6 +34,7 @@ from cycle import audition, decide
 from groove import build
 import checks
 import edits
+import track_ops
 import note_edits
 import plugins
 import presets
@@ -392,7 +393,7 @@ async def remix_status(overview: bool = False) -> dict:
 async def inspect_set(
     devices: bool = False, detail: bool = False, track: int | None = None
 ) -> dict:
-    """Overview with clip counts and beat spans. Supply track for its clips and routing or detail for full state. devices adds browser."""
+    """Overview with clip counts and beat spans. Supply track for clips, sends and routing or detail for full state. devices adds browser."""
     async with lock:
         b = live()
         if track is not None:
@@ -550,7 +551,7 @@ async def compose_batch(
     bar: int = 1,
     bars: int = 2,
 ) -> dict:
-    """Compose editable parts without recording, or mix one A/B pair (bar,bars = listen window). Dry run then resend same plan and request_id with dry_run=false and returned revision. Part: give instrument + alias or track (zero-based index or earlier alias). Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes. Repeat creates adjacent clips. Patch by existing note IDs. Controls use exact exposed names and raw values. Set tempo BPM (compose only), volume 0..1, pan -1..1. Listen after composing. Rollback via ticket in unchanged Set. Mix needs hear + decision."""
+    """Write editable parts or mix one A/B pair (bar,bars = listen window). Dry run then resend same plan and request_id with dry_run=false and revision. Put clones first. All indices refer to pre-batch tracks (zero-based). Address new tracks by alias. Clone with clips=all or empty and automation=preserve. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes. Repeat makes adjacent clips. Patch by note IDs. Controls and sends use exact names, indices and raw values. Set tempo BPM (compose only), volume 0..1, pan -1..1, solo boolean. Listen after composing. Rollback via ticket in unchanged Set. Mix needs hear + decision."""
     async with lock:
         b = bind(live(), session)
         return await composition.run(
@@ -1464,11 +1465,21 @@ async def listen_preview(
     tail: float = 0,
     offset: float = 0,
     blocks: int = 1,
+    solo: list[composition.Index] | None = None,
 ) -> list[TextContent | AudioContent]:
-    """Capture once and return measurements plus up to four 4-second native blocks. Use hear with the take ID for remaining offsets."""
+    """Capture once with measurements and up to four 4-second audio blocks. Optional solo=[track indices] isolates 1–16 tracks through Main and restores solo flags. Start with no solos. Use hear for remaining offsets."""
     require(1 <= blocks <= 4 and offset >= 0, "Invalid preview request")
-    take = await listen(session, bar, bars, pre, tail)
+    if solo is None:
+        take = await listen(session, bar, bars, pre, tail)
+    else:
+        async with lock:
+            b = bind(live(), session)
+            require(not pending(b), "Finish pending audition before soloing")
+            take = await track_ops.solo_capture(b, solo, bar, bars, pre, tail)
+            take = dict(take, cleanup=retention.rotate(b, context=take))
     summary = efficient.take_summary(take)
+    if solo is not None:
+        summary.update(solo=solo, restored=True)
     try:
         audio = await hear(session, take=summary["take"], offset=offset, blocks=blocks)
     except Exception as exc:

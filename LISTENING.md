@@ -1,5 +1,20 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Track cloning, solo and sends
+
+Live 12.4 Suite on Windows, disposable 14-track study, 132 BPM, 4/4. Native Main previews in Codex. I heard the opening eight bars (b15b9131) and then the high Operator reply with its bass alone (828172fc). The temporary two-track solo cleared after capture. The gap after the high bend sounded like a place to test a lower answer.
+
+| Bars 1–2 | What I heard and decided | Main capture and timing |
+|---|---|---|
+| cfa46035 / c2fefb7a | Duplicate Porcelain without clips. Add a four-note echo to the right with a 0.57 send to A-Reverb. It fills the space at the end of bar two but crowds the high bend in bar one. Refine, medium confidence. Verified full rollback. | 5.276 / 5.177 s, zero lag, +0.030 dB, 11.129 s from delivery to decision. |
+| d9fb3e95 / 8159dfe8 | Keep the two notes in bar two only. The first bend has space again and the quieter right-hand pickup leaves the rim clear. Keep, medium confidence. Then tested rollback after keep. | 5.257 / 5.187 s, zero lag, +0.014 dB, 9.221 s from delivery to decision. |
+
+No full-scale samples in either pair. Each candidate used a single Mix batch for duplication, the phrase, send, pan and volume. Full duplication also copied seven MIDI clips and, on a separate track, two audio clips. After two insertions, persistent solo still reached the original bass at its new index. I heard only the low pulses on 02109ac0. Rollback restored the track order and cleared solo. Saved Reverb and Chorus-Ensemble Dry/Wet breakpoints matched the source on both full and empty clones and on the source after rollback.
+
+The initial Simpler test with kHs Transient Shaper and Pro-Q 4 stopped on a parameter count mismatch. The source exposed 83 Simpler parameters, the copy 63. After correcting a Detail View conflict I verified the sample and shared controls and compared separate two-bar solos (c2fde850 and d37a7508). The raw arrays were identical. I heard the sharp isolated rim on the duplicate. I removed the verified test clone by ID and checked the original state. The updated bridge reports the optional envelope-bank difference. A second clone, solo preview (43b113c2) and rollback passed. This result covers these settings and this passage only.
+
+Cancellation, lost acknowledgement, external solo changes and unrecognized native clone differences were tested in simulation. In the last case the bridge reported an uncertain state and refused a duplicate retry.
+
 ## Compose, audition and mix in Live
 
 Live 12.4 Suite on Windows. The disposable 120 BPM, 4/4 study had Study Pulse through Study Glass on zero-based tracks 4–8, the eight-bar Low phrase, and Porcelain with Operator on track 9. Use this extended study for the benchmark. An empty Set or a base study without these parts needs the missing material first. The test used the public companion tools and local study samples. No rendered substitutes, preset pack or fixed kit.

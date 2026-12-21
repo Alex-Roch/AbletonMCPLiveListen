@@ -14,6 +14,7 @@ import edits
 import samplers
 import efficient
 import note_edits
+import track_ops
 from bridge import check_copy, CLIP
 from listening import CheckFailed, Range, compare, digest, require, save
 
@@ -114,7 +115,24 @@ class Effect(Operation):
     effect: str
 
 
-Step = Part | Patch | Setting | Controls | Effect
+class Clone(Operation):
+    op: Literal["clone"]
+    track: Index
+    alias: Alias
+    name: str = Field(min_length=1, max_length=64)
+    clips: Literal["empty", "all"]
+    automation: Literal["preserve"]
+
+
+class Send(Operation):
+    op: Literal["send"]
+    track: Index | Alias
+    index: Index
+    name: str
+    value: float = Field(ge=0, le=1)
+
+
+Step = Part | Patch | Setting | Controls | Effect | Clone | Send
 
 
 def section(song, start, count):
@@ -146,10 +164,19 @@ def address(b, spec):
                     "Another track is soloed",
                 )
             return path, field, b.get(path, field)[field]
-        path += (
-            " mixer_device "
-            + dict(mute="track_activator", volume="volume", pan="panning")[field]
-        )
+        if field == "send":
+            sends = b.get(path + " mixer_device sends", "name")
+            send = edits.at(sends, spec["index"])
+            require(
+                send["name"] == spec["name"],
+                "Send name changed. Check inspect_set(track=...)",
+            )
+            path = edits.ref(send)
+        else:
+            path += (
+                " mixer_device "
+                + dict(mute="track_activator", volume="volume", pan="panning")[field]
+            )
     p = b.get(path, "name is_enabled automation_state min max value")
     require(
         p["is_enabled"] is True
@@ -186,6 +213,9 @@ def expand(b, song, operations, mode):
     deferred = []
     summary = []
     seen = set()
+    # Virtual IDs remain fixed while Live inserts each clone after its source.
+    order = list(range(len(tracks)))
+    cloned = {}
     for number, item in enumerate(operations, 1):
         try:
             target = item.track
@@ -198,7 +228,40 @@ def expand(b, song, operations, mode):
                     edits.at(tracks, index)
             out = []
             label = tracks[index]["name"] if isinstance(target, int) else target
-            if isinstance(item, Part):
+            if isinstance(item, Clone):
+                require(len(specs) == len(cloned), "Put all clone operations first")
+                require(
+                    item.alias not in aliases and item.name.strip(),
+                    "Give the clone a unique alias and a name",
+                )
+                source = track_ops.eligible(b, index)
+                virtual = len(tracks) + len(aliases)
+                aliases[item.alias] = virtual
+                cloned[virtual] = index
+                position = order.index(index)
+                order.insert(position + 1, virtual)
+                out.append(
+                    dict(
+                        kind="clone",
+                        track=position,
+                        source_id=source["$id"],
+                        name=item.name,
+                        alias=item.alias,
+                        clips=item.clips,
+                        automation=item.automation,
+                    )
+                )
+                if item.clips == "empty":
+                    intervals[virtual] = []
+                else:
+                    clips = b.get(edits.ref(source) + " arrangement_clips", CLIP)
+                    intervals[virtual] = [
+                        (c["start_time"], c["end_time"]) for c in clips
+                    ]
+                deferred.append(
+                    f"{number}: verify native duplicate, routing and copied devices"
+                )
+            elif isinstance(item, Part):
                 new = index is None
                 require(
                     new == bool(item.instrument)
@@ -215,12 +278,14 @@ def expand(b, song, operations, mode):
                     require(item.alias not in aliases, "Duplicate alias")
                     index = len(tracks) + len(aliases)
                     aliases[item.alias] = index
+                    order.append(index)
                     label = item.alias
                     deferred.append(f"{number}: load {item.instrument} and verify")
-                elif index < len(tracks):
+                elif index < len(tracks) or index in cloned:
+                    origin = cloned.get(index, index)
                     require(
-                        tracks[index]["has_midi_input"]
-                        and tracks[index]["has_audio_output"],
+                        tracks[origin]["has_midi_input"]
+                        and tracks[origin]["has_audio_output"],
                         "Need a MIDI instrument track",
                     )
                 notes = [n.model_dump() for n in item.notes]
@@ -282,7 +347,26 @@ def expand(b, song, operations, mode):
                 )
                 edits.prepare(b, spec, section(song, item.bar, item.bars))
                 out.append(spec)
+            elif isinstance(item, Send):
+                spec = dict(
+                    kind="setting",
+                    track=index,
+                    field="send",
+                    index=item.index,
+                    name=item.name,
+                    value=item.value,
+                )
+                if index < len(tracks) or index in cloned:
+                    address(b, dict(spec, track=cloned.get(index, index)))
+                else:
+                    deferred.append(f"{number}: validate send after track creation")
+                out.append(spec)
             elif isinstance(item, Setting):
+                if item.field == "solo":
+                    require(
+                        not any(s.get("field") == "solo" for s in specs),
+                        "Use one persistent solo or listen_preview(solo=[...]) for multiple tracks",
+                    )
                 require(
                     (item.field == "tempo") == (index is None), "Only tempo omits track"
                 )
@@ -291,8 +375,8 @@ def expand(b, song, operations, mode):
                     "Tempo changes require compose mode",
                 )
                 spec = setting(item, index)
-                if not isinstance(target, str):
-                    address(b, spec)
+                if not isinstance(target, str) or index in cloned:
+                    address(b, dict(spec, track=cloned.get(index, index)))
                 out.append(spec)
             elif isinstance(item, Effect):
                 require(item.effect in edits.EFFECTS, "Unsupported stock effect")
@@ -313,8 +397,10 @@ def expand(b, song, operations, mode):
                         name=p.name,
                         value=p.value,
                     )
-                    if not isinstance(target, str):
-                        edits.prepare(b, spec, None)
+                    if not isinstance(target, str) or index in cloned:
+                        edits.prepare(
+                            b, dict(spec, track=cloned.get(index, index)), None
+                        )
                     out.append(spec)
                 if isinstance(target, str):
                     deferred.append(
@@ -327,6 +413,7 @@ def expand(b, song, operations, mode):
                         index,
                         spec["kind"],
                         spec.get("field"),
+                        spec.get("index"),
                         spec.get("device"),
                         spec.get("parameter"),
                         spec.get("clip"),
@@ -338,12 +425,28 @@ def expand(b, song, operations, mode):
                 specs.append(spec)
             require(len(specs) <= 64, "Use at most 64 expanded steps per batch")
             row = dict(op=item.op, track=index, target=label)
+            if isinstance(item, Clone):
+                row.update(
+                    alias=item.alias,
+                    clips=item.clips,
+                    name=item.name,
+                    source_index=item.track,
+                )
+            if isinstance(item, Send):
+                row.update(name=item.name, value=item.value)
             if isinstance(item, Section):
                 row["bars"] = [item.bar, item.bar + item.bars * len(out) - 1]
             summary.append(row)
         except Exception as exc:
             raise CheckFailed(f"Operation {number} before writing: {exc}") from exc
-    return specs, summary, aliases, deferred
+    final = {virtual: i for i, virtual in enumerate(order)}
+    for spec in specs:
+        if spec["kind"] != "clone" and spec["track"] is not None:
+            spec["track"] = final[spec["track"]]
+    for row in summary:
+        if row["track"] is not None:
+            row["track"] = final[row["track"]]
+    return specs, summary, {k: final[v] for k, v in aliases.items()}, deferred
 
 
 def ensure(b, tx, expected):
@@ -381,7 +484,11 @@ def restore(b, tx):
     ensure(b, tx, tx["state"])
     check_colors(b, tx)
     for step in reversed(tx["steps"]):
-        if step["spec"]["kind"] == "setting":
+        if step["spec"]["kind"] == "clone":
+            ensure(b, tx, step["state"])
+            track_ops.remove(b, step)
+            ensure(b, tx, step["initial"])
+        elif step["spec"]["kind"] == "setting":
             ensure(b, tx, step["state"])
             write_setting(b, step, True)
             ensure(b, tx, step["initial"])
@@ -416,7 +523,9 @@ def snapshot(b, tx, spec, song):
         set=tx["set"],
         view=tx["view"],
     )
-    if spec["kind"] == "setting":
+    if spec["kind"] == "clone":
+        row["before"] = track_ops.snapshot(b, spec)
+    elif spec["kind"] == "setting":
         row["before"] = list(address(b, spec))
     else:
         span = section(song, spec.get("bar", 1), spec.get("bars", 1))
@@ -433,13 +542,30 @@ def snapshot(b, tx, spec, song):
 
 def commit_step(b, step):
     spec = step["spec"]
-    if spec["kind"] == "setting":
+    if spec["kind"] == "clone":
+        step["after"] = track_ops.duplicate(b, step)
+    elif spec["kind"] == "setting":
         step["after"] = write_setting(b, step)
     else:
         edits.apply(b, step)
         step["after"] = edits.readback(b, step)
     step["state"] = b.fingerprint(expected_view=step["view"])
     out = dict(op=spec["operation"], kind=spec["kind"], track=spec["track"])
+    if spec["kind"] == "clone":
+        after = step["after"]
+        if after["banks"] != step["before"]["source"]["banks"]:
+            out["warning"] = (
+                "Simpler exposes different optional envelope controls. Shared controls matched. Inspect the new parameter list and audition."
+            )
+        out.update(
+            name=after["name"],
+            alias=spec["alias"],
+            clips=len(after["clips"]),
+            devices=after["devices"],
+            automation=spec["automation"],
+        )
+    if spec.get("field") == "send":
+        out.update(index=spec["index"], name=spec["name"])
     if "owned" in step:
         out["id"] = step["owned"]
     if "clip" in step:
@@ -589,9 +715,14 @@ async def run(
             check_colors(b, tx)
             save(record(f"-before-{i}"), step)
             outputs.append(commit_step(b, step))
+            if spec["kind"] == "clone":
+                outputs[-1]["track"] = aliases[spec["alias"]]
             tx["steps"].append(step)
             tx["state"] = step["state"]
-            if spec["kind"] == "instrument" or spec.get("field") == "color_index":
+            if (
+                spec["kind"] in ("instrument", "clone")
+                or spec.get("field") == "color_index"
+            ):
                 tx["colors"] = b.get("live_set tracks", "color_index")
         position = "final readback"
         ensure(b, tx, tx["state"])
@@ -633,6 +764,11 @@ async def run(
             detail = current.get("detail_clip") or {}
             if detail.get("$id") in {
                 step["clip"] for step in tx["steps"] if "clip" in step
+            } | {
+                clip
+                for step in tx["steps"]
+                if step["spec"]["kind"] == "clone"
+                for clip in step["after"]["clips"]
             }:
                 b.composed_view = (s["$id"], current, view)
         save(record(""), tx)

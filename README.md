@@ -54,12 +54,34 @@ Pass this to `compose_batch` on a verified 4/4 copy with Operator available. Sub
 | `set` | Use field and value. Tempo is BPM without a track in Compose only. For a track use volume 0–1, pan −1 to 1, mute or solo booleans, name or color_index 0–69. |
 | `controls` | Track, zero-based device and up to 24 parameters with exact index, name and raw value from `device_parameters`. Use enabled, unautomated controls, including Device On where exposed. |
 | `effect` | Append a supported stock audio effect to a track. Inspect controls after loading. |
+| `clone` | Copy a track with Live's native Duplicate Track. Specify name, alias, clips (`all` or `empty`) and automation (`preserve`). Put clones first. |
+| `send` | Set a track send by exact name and zero-based index from `inspect_set(track=...)`. Raw level 0–1. Automated or disabled sends are refused. |
+
+### Reuse a sound, solo it and set its space
+
+To hear two parts together without leaving them soloed, use `listen_preview(session,bar=1,bars=2,solo=[9,13])`. Supply 1–16 distinct zero-based track indices with no existing solos or pending comparison. This captures through Main with Live's solo routing, including audible returns. AMLL records the previous state, clears the solos it applied and verifies restoration, including on ordinary errors and cancellation. A lost connection can prevent cleanup. Check the Set and local solo journal after interruption. Use a normal preview to judge the full mix. For persistent solo use one `{"op":"set","track":9,"field":"solo","value":true}` per batch. Set it false to clear or roll back the change.
+
+These example operations add a quiet response on the study's Operator chain. Adapt the source and send to the open Set. Pass them in the same dry run and apply workflow above. Use Mix for a two-bar A/B.
+
+```json
+[
+  {"op":"clone","track":9,"alias":"reply","name":"Soft echo","clips":"empty","automation":"preserve"},
+  {"op":"part","track":"reply","bar":1,"bars":2,"name":"Late glass","notes":[[62,6.75,0.25,65],[59,7.25,0.3,50]]},
+  {"op":"send","track":"reply","index":0,"name":"A-Reverb","value":0.57},
+  {"op":"set","track":"reply","field":"pan","value":0.27},
+  {"op":"set","track":"reply","field":"volume","value":0.51}
+]
+```
+
+- All numeric inputs refer to the **pre-batch track order**. Live inserts each duplicate immediately after its source. Further clones of the same source go closest to it. Use aliases in that batch. Read the returned final indices and refresh the overview before later operations.
+- Use an unfrozen, unarmed, unsoloed audio or MIDI track with no Session clips. Groups and return tracks cannot be cloned. Both modes keep the native device chain, mixer, routing and track automation. `all` copies Arrangement clips. `empty` removes clips only from the duplicate, including their clip envelopes. Audio clips share their existing media. Automation stripping is unsupported.
+- The bridge compares exposed controls, samples, timing and content. It cannot prove equality of hidden plug-in state or every automation lane. Some Simpler duplicates expose fewer pitch and filter envelope controls. AMLL warns on the observed difference involving complete, unautomated envelope banks. Inspect controls again before editing the clone. If duplication or verification fails midway, check the reported recovery state before proceeding. The bridge leaves uncertain material for inspection.
 
 Up to 32 operations and 64 expanded steps per request. The revision covers the request, open Set identity, file metadata, visible state and input sample fingerprints. Inspect target indices and names, especially for duplicate names. Keep hands off Live. Browser availability, opaque plug-in state and concurrent UI actions limit what can be checked in advance.
 
 **Recovery**. A local request claim and per-step inverse records precede writes. A timeout retry must reuse the same request ID and payload. A historical receipt is evidence of the previous attempt. Recheck current state. A stale plan requires another dry run. For a failed step, read `recovery`. AMLL tries to reverse verified steps in reverse order. A disconnect or incomplete write can leave partial changes. Stop on uncertainty and inspect the ticket, journal and working copy. Only retry a corrected plan with a new ID after checking recovery. Rollback depends on unchanged objects in the same open Set and does not survive a reload. Save accepted work with `save_remix`.
 
-**Scope**. Use existing specialist tools separately for plug-in loads, presets, automation and expression. Track cloning, locators and destructive range replacement remain outside this batch API. The [reversible study benchmark](app/benchmark_composition.py) uses project samples and a stock synth. Set `AMLL_RUNS` as below, disconnect other clients, open a disposable verified 120 BPM 4/4 Study with the required tracks and run `& $python -B .\app\benchmark_composition.py --test-copy SESSION`. See [measured results and fixture requirements](LISTENING.md).
+**Scope**. Use existing specialist tools separately for plug-in loads, presets, automation and expression. Locators and destructive range replacement remain outside this batch API. The [reversible study benchmark](app/benchmark_composition.py) uses project samples and a stock synth. Set `AMLL_RUNS` as below, disconnect other clients, open a disposable verified 120 BPM 4/4 Study with the required tracks and run `& $python -B .\app\benchmark_composition.py --test-copy SESSION`. See [measured results and fixture requirements](LISTENING.md).
 
 ## First listen and edit
 

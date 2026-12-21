@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import copy
 import io
 import json
 from pathlib import Path
@@ -268,3 +269,183 @@ def test_changed_sample_blocks_apply(session, tmp_path):
     with pytest.raises(ToolError, match="Stale"):
         call(operations=ops, dry_run=False, revision=plan["revision"])
     assert not list(b.folder.iterdir())
+
+
+CLONE = dict(
+    op="clone", track=1, name="Echo", alias="echo", clips="all", automation="preserve"
+)
+SEND = dict(op="send", track="echo", name="Send A", index=0, value=0.53)
+
+
+@pytest.fixture
+def clone_session(session, monkeypatch):
+    # The upstream fake lacks duplicate_track and frozen/send metadata.
+    b, sim, call = session
+    for t in sim.song.tracks:
+        t.is_frozen = False
+        t.group_track = None
+        for send in t.mixer_device.sends:
+            send.is_enabled = True
+
+    def duplicate(song, index):
+        song.tracks.insert(index + 1, copy.deepcopy(song.tracks[index]))
+
+    monkeypatch.setattr(type(sim.song), "duplicate_track", duplicate, raising=False)
+    return session
+
+
+def test_many_clones_and_original_indices(clone_session):
+    b, sim, call = clone_session
+    other = sim.song.tracks[2]
+    ops = [
+        dict(CLONE, track=2, alias="audio"),
+        CLONE,
+        SEND,
+        dict(op="set", track=2, field="name", value="Renamed original"),
+        dict(MORE, track="echo"),
+    ]
+    stamp = b.fingerprint()
+    plan = call(operations=ops)
+    assert plan["aliases"] == {"echo": 2, "audio": 4}
+    assert b.fingerprint() == stamp
+    r = call(operations=ops, dry_run=False, revision=plan["revision"])
+    assert r["verified"], r
+    assert sim.song.tracks[3] is other and other.name == "Renamed original"
+    assert sim.song.tracks[2].mixer_device.sends[0].value == 0.53
+    assert sim.song.tracks[1].mixer_device.sends[0].value == 0
+    assert len(sim.song.tracks[2].arrangement_clips) == 2
+    assert call("rollback", ticket=r["ticket"])["verified"]
+    assert b.fingerprint() == stamp
+
+
+def test_strip_only_clone_clips(clone_session):
+    b, sim, call = clone_session
+    source = sim.song.tracks[1]
+    original = source.create_midi_clip(0, 8)
+    stamp = b.fingerprint()
+    phrase = dict(MORE, track="echo", bar=1)
+    with pytest.raises(ToolError, match="Occupied"):
+        call(operations=[CLONE, phrase])
+    ops = [dict(CLONE, clips="empty"), phrase]
+    r = call(operations=ops, dry_run=False, revision=call(operations=ops)["revision"])
+    assert r["verified"], r
+    assert source.arrangement_clips == [original]
+    assert len(sim.song.tracks[2].arrangement_clips) == 2
+    assert call("rollback", ticket=r["ticket"])["verified"]
+    assert b.fingerprint() == stamp
+
+
+def test_clone_preflight_guards(clone_session):
+    b, sim, call = clone_session
+    t = sim.song.tracks[1]
+    for key in ("arm", "is_foldable", "is_frozen", "solo"):
+        setattr(t, key, True)
+        with pytest.raises(ToolError):
+            call(operations=[CLONE])
+        setattr(t, key, False)
+    with pytest.raises(ToolError, match="Send name"):
+        call(operations=[CLONE, dict(SEND, name="Wrong")])
+    t.mixer_device.sends[0].automation_state = 1
+    with pytest.raises(ToolError, match="automated"):
+        call(operations=[CLONE, SEND])
+    t.clip_slots[0].has_clip = True
+    with pytest.raises(ToolError, match="Session"):
+        call(operations=[CLONE])
+    assert not list(b.folder.iterdir())
+
+
+def test_clone_session_material_blocks_delete(clone_session):
+    b, sim, call = clone_session
+    r = call(
+        operations=[CLONE], dry_run=False, revision=call(operations=[CLONE])["revision"]
+    )
+    assert r["verified"], r
+    sim.song.tracks[2].clip_slots[0].has_clip = True
+    with pytest.raises(ToolError, match="Session"):
+        call("rollback", ticket=r["ticket"])
+    assert len(sim.song.tracks) == 4
+
+
+@pytest.mark.parametrize("fault", [ValueError, asyncio.CancelledError])
+def test_solo_cleanup_after_failure(session, monkeypatch, fault):
+    b, sim, _ = session
+    initial = b.fingerprint()
+
+    async def failed(*args):
+        assert [t.solo for t in sim.song.tracks] == [False, True, True]
+        raise fault("stopped")
+
+    monkeypatch.setattr(b, "capture", failed)
+    with pytest.raises(fault, match="stopped"):
+        asyncio.run(api.track_ops.solo_capture(b, [1, 2], 1, 1, 0, 0))
+    assert initial == b.fingerprint()
+    sim.song.tracks[0].solo = True
+    with pytest.raises(RuntimeError, match="Existing solo"):
+        asyncio.run(api.track_ops.solo_capture(b, [1], 1, 1, 0, 0))
+    assert sim.song.tracks[0].solo
+
+
+def test_solo_partial_setup_and_external_edit(session, monkeypatch):
+    b, sim, _ = session
+    real = api.edits.set_value
+
+    def fail_after_write(bridge, path, value, field):
+        real(bridge, path, value, field)
+        if value:
+            raise RuntimeError("lost acknowledgement")
+
+    monkeypatch.setattr(api.edits, "set_value", fail_after_write)
+    with pytest.raises(RuntimeError, match="acknowledgement"):
+        asyncio.run(api.track_ops.solo_capture(b, [2], 1, 1, 0, 0))
+    assert not any(t.solo for t in sim.song.tracks)
+    monkeypatch.setattr(api.edits, "set_value", real)
+
+    async def outside(*args):
+        sim.song.tracks[1].solo = True
+
+    monkeypatch.setattr(b, "capture", outside)
+    with pytest.raises(RuntimeError, match="changed"):
+        asyncio.run(api.track_ops.solo_capture(b, [2], 1, 1, 0, 0))
+    assert [t.solo for t in sim.song.tracks] == [False, True, False]
+
+
+def test_simpler_optional_controls_are_narrowly_scoped():
+    import track_ops as t
+
+    def profile(extra):
+        device = dict(
+            class_name="OriginalSimpler",
+            parameters=[dict(name="Volume", value=0.4), *extra],
+        )
+        banks = t.optional_envelopes([device])
+        return dict(sound=device, banks=banks)
+
+    fields = [
+        dict(name=k, value=0, automation_state=0) for k in sorted(t._ENVELOPE_FIELDS)
+    ]
+    assert t.matching_sound(profile(fields), profile([]))
+    assert not t.matching_sound(profile(fields[:-1]), profile([]))
+    changed = copy.deepcopy(fields)
+    changed[0]["value"] = 1
+    assert not t.matching_sound(profile(fields), profile(changed))
+    changed[0]["automation_state"] = 1
+    assert not t.matching_sound(profile(changed), profile([]))
+
+
+def test_native_clone_conflict_reports_partial(clone_session, monkeypatch):
+    b, sim, call = clone_session
+    original = type(sim.song).duplicate_track
+
+    def outside(song, index):
+        original(song, index)
+        song.tracks[index + 1].mute = True
+
+    monkeypatch.setattr(type(sim.song), "duplicate_track", outside)
+    ops = [CLONE]
+    args = dict(
+        operations=ops, dry_run=False, revision=call(operations=ops)["revision"]
+    )
+    result = call(**args)
+    assert not result["verified"] and "uncertain" in result["recovery"]
+    assert call(**args) == result and len(sim.song.tracks) == 4
+    assert sim.song.tracks[2].mute and not sim.song.tracks[1].mute
