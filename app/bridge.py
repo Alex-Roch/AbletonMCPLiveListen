@@ -534,6 +534,10 @@ class Bridge:
 
     async def capture(self, bar, bars, pre=1, tail=0, *, restore_view=None):
         before = self.state()
+        composed = getattr(self, "composed_view", None)
+        if composed and composed[:2] == (before["song"]["$id"], before["view"]):
+            if restore_view is None or restore_view == before["view"]:
+                restore_view = composed[2]
         if restore_view is not None:
             # Creating an Arrangement clip opens it in Detail View. Live cannot
             # set detail_clip to None. Deleting the temporary recorder clears it.
@@ -592,6 +596,7 @@ class Bridge:
             with anyio.CancelScope(shield=True):
                 save(run / "after.json", self.state())
                 self.verify_restore(before)
+                self.composed_view = None
         require(
             Path(self.recorded["file_path"]).samefile(data["file"]),
             "File/clip mismatch",

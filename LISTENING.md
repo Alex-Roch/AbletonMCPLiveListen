@@ -1,5 +1,24 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Compose, audition and mix in Live
+
+Live 12.4 Suite on Windows. The disposable 120 BPM, 4/4 study had Study Pulse through Study Glass on zero-based tracks 4–8, the eight-bar Low phrase, and Porcelain with Operator on track 9. Use this extended study for the benchmark. An empty Set or a base study without these parts needs the missing material first. The test used the public companion tools and local study samples. No rendered substitutes, preset pack or fixed kit.
+
+| Passage | Intent and result heard in native audio | Measurements and decision |
+|---|---|---|
+| Source bars 1–8, 61494165 | Keep the rounded chords, sharp rim and space for the bent high answer. | 17.703 s capture, 19.095 s combined handler. Peak 0.382. |
+| Hook bars 1–4, 87f65cbb, then 8a26a50e after reopening | At 132 BPM the new Drum Rack ticks much faster. The warm, syncopated low reply leaves the rim and bent upper notes distinct. | 8.884 s capture, 8.958 s on reload. Both peaked at 0.35111. Keep for the study, medium confidence. First run reversed for rollback verification, then recreated and saved. |
+| Operator bars 1–2 at 120 BPM, 25b67474 / 2f106968 | Lower Tone from 0.70 to 0.42 and Volume from 0.40 to 0.365 together. The reply moves behind the rim while its second note still speaks. | 5.441 / 5.348 s. Zero lag, −0.101 dB. Keep, medium, 11.702 s from last delivery. Explicit rollback after keep restored both values. |
+| Hats bars 1–4 at 132 BPM, 5f76ea81 / aa04010e | Soften 42 hits by note ID under the high reply. Slightly less air there, but less propulsion into the rim. | 8.737 / 8.711 s. Zero lag, +0.001 dB. Revert, medium, 12.662 s from last delivery. Verified original velocities. |
+
+No full-scale samples in these comparisons. The timing control used two independent, uncached single-parameter trials from the same 120 BPM starting point. Each was restored separately. Four fresh captures took 22.261 s combined, versus 10.789 s for the grouped comparison, a 52% reduction. These are capture times for two different workflows. Baseline reuse could reduce the single-edit cost. Delivery-to-decision includes time spent on tools.
+
+After status, two sampler reads and a note read, one dry run took 0.566 s and one apply took 17.839 s. Those two calls wrote 15 steps with zero captures. A retry returned the same ticket. One context listen followed. Nine editable clips held 496 notes, including a 320-note capacity check across five adjacent clips on the existing Operator. The last 20 bars tested length and density. Only the hook was assessed musically. No finished-song timing or track cloning was tested.
+
+An initial capture exposed Live clearing the new Detail View selection on recorder deletion. After correcting selection restoration, capture and rollback passed. Windows briefly held some recordings open. The existing readiness retry recovered them. A fresh Codex app-server thread discovered the installed amll skill, 50 tools and numeric note rows, wrote the batch, and saved the copy. After reopening, the track overview, routing, clip starts, all note rows and two synth controls matched. The combined preview returned text and two audio blocks. The original study hash stayed unchanged and no ticket remained pending. The skill sketch was also applied and reversed through Codex.
+
+Simulated tests cover stale revisions, duplicate names, changed files, conflicting edits, a failure between steps with recovery available, missing controls, interrupted retries, loud paired delivery and failed audio conversion. A real process crash or plug-in failure can still require manual inspection.
+
 ## Saving and reopening automation and pitch bends
 
 Live 12.4 Suite on Windows, English menus, verified 12-track study, 120 BPM, bars 1–2. I heard all six four-second Main previews in Codex. The native Save command cleared the modified indicator and wrote a readable Set. Each stage saved the working copy after recording A, opened its sibling, reconnected and recorded B. I checked the saved points after Live serialized B. No screenshots, key presses or save prompts were needed.

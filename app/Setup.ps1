@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$InstallSurface,[switch]$RemoveSurface,[string]$Library)
+param([switch]$InstallSurface,[switch]$RemoveSurface,[string]$Library,[switch]$SkipSkill)
 $ErrorActionPreference='Stop'
 $env:PYTHONUTF8='1'
 $env:PYTHONDONTWRITEBYTECODE='1'
@@ -77,6 +77,7 @@ if ($InstallSurface) {
     @{path=$file;newParent=$newParent} | ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
     Write-Output 'Restart Live and select AbletonMCP in one empty Control Surface slot, with both ports None.'
 }
+if (!$SkipSkill) { & (Join-Path $PSScriptRoot 'InstallSkill.ps1') }
 $entry=Join-Path $PSScriptRoot 'companion.py'
 $runs=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Ableton\Remix Copies'
 Write-Output @"

@@ -7,7 +7,6 @@ import favorites
 import asyncio
 import base64
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -27,10 +26,10 @@ os.environ.update(
     ABLETON_MCP_SKIP_SCRIPT_INSTALL="1",
     ABLETON_MCP_PROFILE="full",
 )
-from mcp.types import AudioContent
+from mcp.types import AudioContent, TextContent
 from MCP_Server import doctor, connection
 from bridge import Bridge, check_copy, path_for
-from listening import require, save, native
+from listening import require, save, resampled, encode_previews
 from cycle import audition, decide
 from groove import build
 import checks
@@ -47,8 +46,10 @@ import versions
 import live_files
 from live_files import clean_window
 import expression
-from typing import Annotated
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+import composition
+from composition import NoteInput, NotePatch
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
 
 PROGRAM = "Ableton MCP Live Listen (AMLL)"
 RUNS = Path(
@@ -164,6 +165,7 @@ app = efficient.CompactServer(
         "Start with remix_status(overview=true). Never record, edit or save the original. Reuse verified copies. "
         "For remix requests on a saved original, use prepare_remix then recheck remix_status. For an explicit user duplicate use register_copy. For unsaved work use new_destination and Live Save As. "
         "Resume via project_recap. Prefer direct tools and favorites. MIDI rows=[pitch,start_time,duration,velocity]. "
+        "For writing songs use compose_batch with dry_run then revision to build editable Live MIDI, tracks and controls. Listen after each idea. Use mode=mix for grouped A/B. Prefer project sounds, stock devices, Simpler and Drum Rack. Disclose any rendered fallback first. "
         "Listen to 8 bars first, then 1–2 for tweaks or 4 for phrases. reuse=true only for exclusive stable work without outside changes. "
         "Use brief parameter pages and repeat reads with since=revision. Hear A/B via hear(session,ticket=...) before decision. Revert ambiguous edits. Report measurements only without audio. Use save_remix before saved targets. Stages open the candidate automatically. Compare, hear and decide. Save only the verified copy."
     ),
@@ -536,6 +538,35 @@ async def listen(
         return dict(result, cleanup=summary)
 
 
+@app.tool()
+async def compose_batch(
+    session: str,
+    request_id: str,
+    operations: list[composition.Step],
+    intent: str,
+    dry_run: bool = True,
+    revision: str | None = None,
+    mode: Literal["compose", "mix"] = "compose",
+    bar: int = 1,
+    bars: int = 2,
+) -> dict:
+    """Compose editable parts without recording, or mix one A/B pair (bar,bars = listen window). Dry run then resend same plan and request_id with dry_run=false and returned revision. Part: give instrument + alias or track (zero-based index or earlier alias). Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes. Repeat creates adjacent clips. Patch by existing note IDs. Controls use exact exposed names and raw values. Set tempo BPM (compose only), volume 0..1, pan -1..1. Listen after composing. Rollback via ticket in unchanged Set. Mix needs hear + decision."""
+    async with lock:
+        b = bind(live(), session)
+        return await composition.run(
+            b,
+            operations,
+            intent,
+            request_id,
+            revision,
+            mode,
+            bar,
+            bars,
+            dry_run,
+            pending(b),
+        )
+
+
 @efficient.audition_tool(app)
 async def try_mute(
     session: str, track: int, clip: int, note_id: int, bar: int, bars: int, intent: str
@@ -556,30 +587,6 @@ async def try_clip_mute(
         b = bind(live(), session)
         require(not pending(b), "Finish the previous decision first")
         return await audition(b, track, clip, None, bar, bars, intent)
-
-
-class Note(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    pitch: int = Field(ge=0, le=127, strict=True)
-    velocity: int = Field(ge=1, le=127, strict=True)
-    start_time: float = Field(ge=0)
-    duration: float = Field(gt=0)
-
-
-def note_row(value):
-    if isinstance(value, (tuple, list)) and len(value) == 4:
-        return dict(
-            zip(("pitch", "start_time", "duration", "velocity"), value, strict=True)
-        )
-    return value
-
-
-NoteInput = Annotated[
-    Note,
-    BeforeValidator(
-        note_row, json_schema_input_type=Note | tuple[int, float, float, int]
-    ),
-]
 
 
 class Point(BaseModel):
@@ -609,18 +616,6 @@ async def try_automation(
         name=name,
         points=[p.model_dump() for p in points],
     )
-
-
-class NotePatch(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    note_id: int = Field(ge=0, strict=True)
-    pitch: int | None = Field(default=None, ge=0, le=127, strict=True)
-    velocity: int | None = Field(default=None, ge=1, le=127, strict=True)
-    velocity_deviation: int | None = Field(default=None, ge=-127, le=127, strict=True)
-    release_velocity: int | None = Field(default=None, ge=0, le=127, strict=True)
-    start_time: float | None = Field(default=None, ge=0)
-    duration: float | None = Field(default=None, gt=0)
-    probability: float | None = Field(default=None, ge=0, le=1)
 
 
 @efficient.audition_tool(app)
@@ -763,10 +758,10 @@ async def sample_info(path: str) -> dict:
 
 
 @app.tool(structured_output=False)
-async def hear_sample(path: str, offset: float = 0) -> list[AudioContent]:
+async def hear_sample(path: str, offset: float = 0) -> list[AudioContent | TextContent]:
     """Hear up to four seconds of a local sample from offset seconds. Judge edits in the mix with hear."""
     audio_clips.source(path)
-    return [preview(path, offset)]
+    return delivery([preview(path, offset)])[0]
 
 
 @app.tool()
@@ -1375,14 +1370,20 @@ def preview(path, offset):
         frames=4 * info.samplerate,
         always_2d=True,
     )
-    data = io.BytesIO()
     if info.channels == 1:
         x = x.repeat(2, axis=1)
-    sf.write(data, x, sr, format="WAV", subtype="FLOAT")
-    data.seek(0)
-    return AudioContent(
-        data=base64.b64encode(native(data)).decode(), mime_type="audio/wav"
-    )
+    return resampled(x, sr)
+
+
+def delivery(blocks):
+    encoded, levels = encode_previews(blocks)
+    audio = [
+        AudioContent(data=base64.b64encode(data).decode(), mime_type="audio/wav")
+        for data in encoded
+    ]
+    if levels["preview_gain_db"]:
+        audio.append(TextContent(text=json.dumps(levels)))
+    return audio, levels
 
 
 @app.tool(structured_output=False)
@@ -1393,7 +1394,7 @@ async def hear(
     file: str = "range.wav",
     blocks: int = 1,
     ticket: str | None = None,
-) -> list[AudioContent]:
+) -> list[AudioContent | TextContent]:
     """Native audio from offset seconds. Supply take for 1–4 four-second blocks, or ticket for raw A then B (1–2 blocks each). Confirm delivery."""
     async with lock:
         require(
@@ -1439,17 +1440,44 @@ async def hear(
                 if offset + 4 * i < duration
             )
             delivered.append((folder, duration))
+        audio, levels = delivery(audio)
         for folder, duration in delivered:
             save(
                 folder / f"delivery-{time.time_ns()}.json",
                 dict(
                     file=file,
+                    **levels,
                     offset=offset,
                     seconds=min(duration - offset, blocks * 4),
                     sent=time.time(),
                 ),
             )
         return audio
+
+
+@app.tool(structured_output=False)
+async def listen_preview(
+    session: str,
+    bar: int,
+    bars: int,
+    pre: float = 1,
+    tail: float = 0,
+    offset: float = 0,
+    blocks: int = 1,
+) -> list[TextContent | AudioContent]:
+    """Capture once and return measurements plus up to four 4-second native blocks. Use hear with the take ID for remaining offsets."""
+    require(1 <= blocks <= 4 and offset >= 0, "Invalid preview request")
+    take = await listen(session, bar, bars, pre, tail)
+    summary = efficient.take_summary(take)
+    try:
+        audio = await hear(session, take=summary["take"], offset=offset, blocks=blocks)
+    except Exception as exc:
+        summary.update(
+            audio_error=str(exc),
+            retry="Use hear with this take. Measurements only until audio arrives.",
+        )
+        audio = []
+    return [TextContent(text=json.dumps(summary)), *audio]
 
 
 async def main(a):

@@ -241,14 +241,32 @@ def compare(a, b, matched=False):
     )
 
 
-def native(path):
+def resampled(x, sr):
     from scipy.signal import resample_poly
 
-    x, sr = sf.read(path, always_2d=True)
-    require(len(x) <= sr * 65 and np.isfinite(x).all(), "Invalid listening copy")
+    require(0 < len(x) <= sr * 65 and np.isfinite(x).all(), "Invalid listening copy")
     g = math.gcd(sr, 24000)
     y = resample_poly(x, 24000 // g, sr // g, axis=0)
-    require(np.abs(y).max() <= 1, "PCM preview would clip. Inspect raw file.")
+    require(np.isfinite(y).all(), "Invalid resampled audio")
+    return y
+
+
+def encode_previews(blocks):
+    """One attenuation for this entire delivery, including both sides of a pair."""
+    peak = max(float(np.abs(y).max()) for y in blocks)
+    gain = 10 ** (-1 / 20) / peak if peak >= 32767 / 32768 else 1.0
+    return [pcm(y * gain) for y in blocks], dict(
+        preview_gain_db=round(20 * math.log10(gain), 5),
+        resampled_peak=peak,
+        headroom_db=round(-20 * math.log10(peak * gain), 5) if peak else None,
+    )
+
+
+def pcm(y):
     f = io.BytesIO()
     sf.write(f, y, 24000, format="WAV", subtype="PCM_16")
     return f.getvalue()
+
+
+def native(path):
+    return encode_previews([resampled(*sf.read(path, always_2d=True))])[0][0]

@@ -1,0 +1,31 @@
+---
+name: amll
+description: Use Ableton MCP Live Listen (ableton_live) to compose, remix, audition, edit MIDI and mix editable music in an Ableton Live Set. Use when the user asks to write or develop music directly in Live or mentions AMLL.
+---
+
+# Write in Live
+
+Use the public ableton_live tools. Start with remix_status(overview=true). Read the session, exact path, pending decisions and transport. Never edit, record or save the original. For a saved original and a remix request, use prepare_remix and recheck status. Switching Sets clears Undo. For unsaved work use new_destination and Live Save As. Use register_copy for an explicitly identified byte-identical duplicate. Require a stopped verified copy, protected=false and no pending trial. Resume with project_recap.
+
+- Hear eight source bars with listen_preview(session,bar=1,bars=8,blocks=4). Continue with hear(take=...,offset=16) if longer. Blocks are up to four seconds each. Skip silence on an empty Set. Describe one musical feature to preserve. If audio is missing, report measurements only.
+- Inspect with inspect_set and clip_notes. Reuse existing instruments in empty spans. If advertised, check favorite_devices, sampler_info, preset_search and hear_sample for local sounds. Prefer editable Live MIDI, Drum Rack, Simpler, existing patches and exposed macros. Use Python for note planning when useful. Respect explicit audio requests. Explain any limitation before substituting rendered parts. Never bypass the companion via a private connection.
+- For a song or remix, prefer compose_batch. Submit one coherent idea with session, unique request_id, intent and operations. Read the dry run and deferred checks. Repeat the identical request with dry_run=false and its revision. Check verified, aliases and readbacks. Compose records nothing. Listen in context before stacking an unrelated idea.
+
+## Examples
+
+For a new rhythmic sketch on a verified empty 4/4 copy with Operator, use these operations. Adapt notes to the song. A part creates a new track with alias + instrument, or uses an earlier alias or zero-based track. Bar numbers start at one. Rows are numeric pitch, clip-relative start and duration in quarter notes, integer velocity.
+
+```json
+[
+  {"op":"part","alias":"lead","instrument":"Operator","name":"First","bar":1,"bars":2,"notes":[[60,0.25,0.5,87],[72,1,0.5,89]]},
+  {"op":"part","track":"lead","name":"Answer","bar":3,"bars":1,"repeat":2,"notes":[[64,0,0.25,70]]}
+]
+```
+
+For a remix, read the bass roots and sampler paths. Mute only the old rhythm voices using set with field mute and value true. Add a Drum Rack part with pads (note, name, path), a bass part and its controls together. Write separate clips for fills or repeats. Use patch by note ID for existing notes. Hear four bars, then check the landing. Keep the batch by leaving it in place or rollback(session,ticket) before further edits. Record the judgment in the response.
+
+For a targeted comparison, inspect device_parameters first. Use try_parameter for one control, or compose_batch with mode="mix", bar=1, bars=2 and a controls operation for related changes. Give the exact device index and parameters with index, name and raw value. Check automation and units. For a hidden control use an exposed macro or Live Configure. Hear both sides via hear(session,ticket=...), then decision with choice, heard and confidence. Revert ambiguous changes. Review 8–16 bars at boundaries. Use save_remix only on the confirmed working copy.
+
+## Recovery
+
+On timeout, repeat only the same request ID and plan. A historical result describes a past write. Recheck status and objects. On stale revision inspect the new state and preflight again. On an occupied range pick an empty span or patch the existing notes. If verified=false, read recovery. After verified restoration use a new ID for the corrected idea. If interrupted or partial, stop and inspect the ticket and Live copy before any further edits. Never use broad Undo.

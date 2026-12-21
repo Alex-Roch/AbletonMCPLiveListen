@@ -213,7 +213,18 @@ def test_stdio():
                 await session.initialize()
                 tools = await session.list_tools()
                 names = {t.name for t in tools.tools}
+                schemas = {t.name: t.input_schema for t in tools.tools}
+                for schema in (
+                    schemas["try_midi"],
+                    schemas["compose_batch"]["$defs"]["Part"],
+                ):
+                    rows = schema["properties"]["notes"]["items"]["anyOf"]
+                    compact = next(r for r in rows if r.get("type") == "array")
+                    assert compact["items"]["type"] == "number"
+                    assert compact["minItems"] == compact["maxItems"] == 4
                 assert {
+                    "compose_batch",
+                    "listen_preview",
                     "inspect_set",
                     "try_mute",
                     "hear",

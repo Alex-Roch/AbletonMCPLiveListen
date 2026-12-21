@@ -361,6 +361,10 @@ def readback(b, tx):
 
 
 def restore(b, tx):
+    if tx["spec"]["kind"] == "batch":
+        import composition
+
+        return composition.restore(b, tx)
     check_copy(b.song(), b.expected)
     require(
         b.song()["$id"] == tx["song"] and str(b.expected) == tx["set"], "Different Set"
@@ -428,7 +432,8 @@ def restore(b, tx):
                     "Device changed",
                 )
                 call(b, ref(old["track"]), "delete_device", len(devices) - 1)
-    return verify_inverse(b, tx)
+    if not tx.get("batch_step"):
+        return verify_inverse(b, tx)
 
 
 def verify_inverse(b, tx):
@@ -446,6 +451,10 @@ def verify_inverse(b, tx):
 
 
 def resolve(b, tx, choice):
+    if tx["spec"]["kind"] == "batch":
+        import composition
+
+        return composition.resolve(b, tx, choice)
     check_copy(b.song(), b.expected)
     # Retry verification if Live already removed the owned track before a
     # selection restoration failed. Never issue another delete in this case.

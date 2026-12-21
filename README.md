@@ -1,6 +1,6 @@
 # Ableton MCP Live Listen (AMLL)
 
-A Windows Python companion for Codex and Ableton Live 12.4. Listen to the stereo Arrangement, audition one musical change on a saved copy, then keep it or restore the earlier version. MIDI clips and devices stay editable in Live. The repository contains code and [listening notes](LISTENING.md). Music, recordings, local settings and decision files stay on the workstation.
+A Windows Python companion for Codex and Ableton Live 12.4. Write editable clips and devices in a verified working copy, hear the stereo Arrangement and compare changes in context. The repository contains code and [listening notes](LISTENING.md). Music, recordings, local settings and decision files stay on the workstation.
 
 The repository is [Alex-Roch/AbletonMCPLiveListen](https://github.com/Alex-Roch/AbletonMCPLiveListen). The MCP server ID remains `ableton_live`. The examples use `%LOCALAPPDATA%\AbletonMCPLiveListen` for a permanent installation.
 
@@ -18,10 +18,53 @@ AMLL starts with `remix_status(overview=true)`. Inspection alone never makes a c
 - For a standalone Python launch, use the setup variables below, including the same `AMLL_RUNS` as Codex, then run `& $python -B .\app\companion.py remix`. Disconnect other bridge clients first. A retry can reuse an unopened, byte-identical reservation.
 - For unsaved work, an unrecognized title or a separate project, use `new_destination` and Live **Save As** to the returned path. Verify the resulting session before continuing. For a duplicate you already made in Explorer, open it before editing and supply the absolute original and copy paths to `register_copy`. The files must still have identical bytes.
 
+## Compose an editable section
+
+In a fresh Codex session try this request.
+
+> Use $amll on a verified copy. Hear the first eight bars. Keep the main hook, then write a four-bar answer using sounds from this project. Show me the dry run, apply it if safe, hear it in context, and save only if the groove improves. Keep the MIDI editable.
+
+Choose the workflow by the musical question.
+
+- **Compose** writes related changes together with no recording. Follow with `listen_preview` on the section that matters. Leave a good result in place or use `rollback(session,ticket)` immediately. No pending decision blocks the next batch.
+- **Audition** uses the existing `try_*` tools for a single change. Hear the pair and submit a decision.
+- **Mix** applies related changes with one comparison. Use `mode="mix"` and top-level `bar` and `bars` for a shared 1–16 bar window. Use `hear(session,ticket=...)` then `decision`. Finish this before the next edit.
+
+### Example batch
+
+Pass this to `compose_batch` on a verified 4/4 copy with Operator available. Substitute the actual session and a fresh request ID. The default dry run resolves tracks, checks the plan and estimates playback seconds excluding setup and pre-roll. Read `deferred` for checks requiring a loaded device. Send the same payload again with `dry_run=false` and the returned `revision`. Check `verified`, track aliases and readbacks before proceeding.
+
+```json
+{
+  "session": "SESSION",
+  "request_id": "answer-01",
+  "intent": "Leave room for the source hook between the two replies",
+  "operations": [
+    {"op":"part","alias":"lead","instrument":"Operator","name":"First","bar":1,"bars":2,"notes":[[60,0.25,0.5,87],[72,1,0.5,89]]},
+    {"op":"part","track":"lead","name":"Answer","bar":3,"bars":1,"repeat":2,"notes":[[64,0,0.25,70]]}
+  ]
+}
+```
+
+| Operation | Targets and units |
+|---|---|
+| `part` | `bar` starts at 1. `bars` is 1–128 per clip, ending by bar 4096. Use 1–256 notes per clip as [pitch, start, duration, velocity] or objects with pitch, start_time, duration, velocity. Start and duration are clip-relative quarter notes. Repeat 1–32 adjacent, separately editable clips. Split dense material at phrase boundaries. |
+| `part` destination | Supply a zero-based MIDI track index or earlier alias for an empty span. For a new track supply alias and a [supported instrument](app/edits.py), including Simpler with `voice` or Drum Rack with `pads` using the existing sampler schemas. Tracks append in order. |
+| `patch` | Supply track, clip index, bar, bars and up to 128 changes by note_id from `clip_notes`. Old and new notes must fit in the window and clip. Trimmed or repeating loops and same-pitch overlaps are refused. |
+| `set` | Use field and value. Tempo is BPM without a track in Compose only. For a track use volume 0–1, pan −1 to 1, mute or solo booleans, name or color_index 0–69. |
+| `controls` | Track, zero-based device and up to 24 parameters with exact index, name and raw value from `device_parameters`. Use enabled, unautomated controls, including Device On where exposed. |
+| `effect` | Append a supported stock audio effect to a track. Inspect controls after loading. |
+
+Up to 32 operations and 64 expanded steps per request. The revision covers the request, open Set identity, file metadata, visible state and input sample fingerprints. Inspect target indices and names, especially for duplicate names. Keep hands off Live. Browser availability, opaque plug-in state and concurrent UI actions limit what can be checked in advance.
+
+**Recovery**. A local request claim and per-step inverse records precede writes. A timeout retry must reuse the same request ID and payload. A historical receipt is evidence of the previous attempt. Recheck current state. A stale plan requires another dry run. For a failed step, read `recovery`. AMLL tries to reverse verified steps in reverse order. A disconnect or incomplete write can leave partial changes. Stop on uncertainty and inspect the ticket, journal and working copy. Only retry a corrected plan with a new ID after checking recovery. Rollback depends on unchanged objects in the same open Set and does not survive a reload. Save accepted work with `save_remix`.
+
+**Scope**. Use existing specialist tools separately for plug-in loads, presets, automation and expression. Track cloning, locators and destructive range replacement remain outside this batch API. The [reversible study benchmark](app/benchmark_composition.py) uses project samples and a stock synth. Set `AMLL_RUNS` as below, disconnect other clients, open a disposable verified 120 BPM 4/4 Study with the required tracks and run `& $python -B .\app\benchmark_composition.py --test-copy SESSION`. See [measured results and fixture requirements](LISTENING.md).
+
 ## First listen and edit
 
 1. Inspect the verified copy with `remix_status(overview=true)`. Request `inspect_set(devices=true)` only if you need the device browser.
-2. `listen(session,bar=1,bars=8,pre=1,tail=0)` captures Main via Resampling. Use `hear` with the take ID immediately above the `audio` directory, at offsets 0, 4, 8 … seconds. Each reply carries up to four seconds of stereo PCM at 24 kHz. If the client presents only text, use a short manual attachment or report measurements only. No extra audio service or paid API adapter is enabled.
+2. `listen_preview(session,bar=1,bars=8,pre=1,tail=0,blocks=4)` captures Main via Resampling and returns measurements and up to 16 seconds of native audio. For longer takes continue with `hear` and offset in seconds. The separate `listen` and `hear` calls still work. Each block carries up to four seconds of stereo PCM at 24 kHz. If resampling would overload PCM, AMLL attenuates the delivery to 1 dB of headroom and reports the gain. All blocks and both sides of one ticket delivery share that gain. Separate calls can differ. Raw audio and diagnostics are unchanged. If the client presents only text, use a short manual attachment or report measurements only. No extra service or paid adapter is enabled.
 3. Use one `try_*` operation. Each produces fresh A/B recordings, exact ranges, signal checks and a ticket. Use `hear` for both, including any relevant approach and landing. Use raw `range.wav` to judge dynamics. For tone, both `matched-A.wav` and `matched-B.wav` live in take B. These use equal RMS and preserve the raw levels separately.
 4. Submit `decision(session,ticket,choice,heard,confidence)`. Choose `keep`, `refine` or `revert`. The last two restore the earlier version. Replay ambiguous comparisons or retain A. A pending pair blocks further auditions. `rollback` can recover a verified edit while the same Set and object IDs are still live. Stay in the same open Set except when following the saved-version workflow below.
 5. After several changes hear 8–16 bars again. Review longer arrangements in sections. Save only the verified copy. Keep original media available or use Collect All and Save on the copy for a portable project.
@@ -79,7 +122,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 48-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 22 tools covering copy protection, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for samples, plug-ins, presets, automation, MPE and streaming. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 50-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 24 tools covering copy protection, composition, listening, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 
@@ -342,6 +385,8 @@ Expect timing variation with Live and host load. The tested level move landed ab
 
 ## Windows setup
 
+**Upgrade**. Update the installation checkout, then run `.\app\Setup.ps1` without surface flags. Keep existing session paths and the pinned Remote Script. Setup also installs the [amll skill](app/skills/amll/SKILL.md) under `$CODEX_HOME\skills\amll` (default `%USERPROFILE%\.codex\skills\amll`). Use `-SkipSkill` to opt out. Run `.\app\InstallSkill.ps1` to install just the skill, or append `-Remove` to remove its verified files. Modified skills are preserved. Start a fresh Codex session for both skill and server changes.
+
 Use a short local checkout, PowerShell, Git and uv. Skip installation if the matched surface and `ableton_live` are already configured. Use only one server and one active client. For a new installation, quit Live first. Run from the repository root.
 
 ```powershell
@@ -369,4 +414,4 @@ To recreate the original study, use a fresh empty 120 BPM 4/4 Set, reserve from 
 - One authenticated loopback client uses upstream protocol 2. `render_and_analyze` creates a temporary stereo recording track. Main includes returns and Main processing. Cue, external-only outputs and interface effects are outside the capture. No microphone, loopback driver or export dialog is needed. A Windows writer may still hold the WAV at stop. The bridge checks for that specific error, waits for file readiness and validates the captured clip.
 - The reservation checks the source hash and the active saved path. Transport and recording guards, visible state fingerprints, readbacks, ID-based inverses and the local evidence folder protect each pass. No global Undo. Keep hands off Live during the transaction. The UI and Remote Script cannot form an atomic lock. Hidden plug-in state and every automation envelope cannot be fingerprinted. If an interruption leaves a mismatch, inspect the copy and its ticket before continuing. Never blindly retry a write.
 - The capture budget is 512 MiB. Automatic cleanup covers verified temporary files only. Review remaining project media with Live’s file manager before removing anything.
-- For removal, finish pending decisions, disconnect Codex, set only the installed slot to None and exit Live. Run `codex mcp remove ableton_live` and `.\app\Setup.ps1 -RemoveSurface` from the installation checkout. Removal verifies its receipt and file hash. Keep projects, media and evidence. Archive the inactive checkout separately.
+- For removal, finish pending decisions, disconnect Codex, set only the installed slot to None and exit Live. Run `codex mcp remove ableton_live`, `.\app\InstallSkill.ps1 -Remove` and `.\app\Setup.ps1 -RemoveSurface` from the installation checkout. Removal verifies receipts and file hashes. Keep projects, media and evidence. Archive the inactive checkout separately.
