@@ -1,5 +1,19 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Serum 2 modules and effects
+
+Live 12.4 Suite and Serum 2.0.23 VST3, 132 BPM study copy on Windows. I heard eight bars on 4174854a before designing a lower response. Preserve the gaps around the glass motif and rim. Both sides of each comparison used the same four MIDI notes on separate racks with one bar of pre-roll. Native audio reached the model for all ten takes. The last timing column measures from the final audio delivery to the decision, including tool overhead.
+
+| Bars and change | A / B take IDs | Capture seconds A / B | B minus A | Decision seconds | Listening decision |
+|---|---|---|---|---|---|
+| 5–6, default saw to Piano wavetable | 9ac6b048 / d0914050 | 6.988 / 6.948 | +0.128 dB | 14.602 | Refine, high confidence. The hollow mallet tone separated the answer from the opening reed but felt static. |
+| 5–6, LFO 1 to filter 1 cutoff, amount 32 | 4955f897 / 41120b25 | 6.956 / 7.101 | −0.106 dB | 16.291 | Refine, high confidence. The vowel-like swell leaned late against the snare. |
+| 5–6, four-point eighth-note LFO | febc1a44 / a5f99d7d | 7.048 / 7.046 | +0.029 dB | 11.857 | Refine, high confidence. Two pulses articulated the longer notes. Retain the contour and try some depth. |
+| 5–6, chorus into short hall | e5afe1d0 / 2b16b0d6 | 6.931 / 7.158 | −0.077 dB | 12.892 | Keep, medium confidence. A faint halo put the answer behind the bell without losing the separate pulses. |
+| 3–4, dry pulses vs overdrive, EQ and 227 ms delay with velocity routed to wet | 0b9be31e / 2c3e76aa | 7.020 / 7.188 | −0.231 dB | 10.439 | Revert, high confidence. The echo intruded on the glass reply. This was a chain comparison. Individual contributions were not isolated. |
+
+Every pair measured zero lag and no full-scale samples. AMLL recovered each completed recording after upstream Windows file-open errors. Refine and revert verified removal of the trial tracks. The final eight bars on bad14a9a took 15.908 seconds to capture. The saved study retained Lantern Room on track index 17, leaving bars 7–8 open. All 52 comparable base values agreed. The stored table path, filter route, LFO curve, rate, chorus and hall matched the patch. The source checksum was unchanged. No audio, preset or Live project files are distributed.
+
 ## Serum 2 sound design
 
 Live 12.4 Suite, Serum 2.0.23 VST3 and the protected 132 BPM study copy on Windows. I heard the opening eight bars as native audio on b4a99d33. Preserve the high glass motif and the space around the rim. For each pair AMLL played the same four MIDI notes on two separate racks through the mix. Both takes reached the model. Times below separate capture from the interval between the last audio delivery and the decision, which includes tool overhead.

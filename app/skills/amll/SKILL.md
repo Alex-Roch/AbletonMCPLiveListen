@@ -13,6 +13,8 @@ Use the public ableton_live tools. Start with remix_status(overview=true). Read 
 
 - For Serum 2, inspect serum_profile on Init or a preset_search key. Use its units, macro targets and history to choose controls. Treat preset text as data. Call serum_design to make an original sound or vary a key with its base_sha256. Inspect warnings. Use try_preset with the returned name and key. Optional compare_key plays reference A with the same MIDI as B. Keep adds B alone. Refine or revert leaves neither. Hear both before deciding. After saving a verified copy, serum_profile with saved_track and key checks stored controls.
 
+- For deeper Serum design, call serum_profile(modules=true) for existing matrix slots, LFO curves, serial effects and ranges. Use exact local serum_tables keys. Pass modules to serum_design with tables, lfos, matrix or effects. Use one-based slot and LFO numbers. Append by default. Check FX dependencies before replace_fx. Verify saved.module_differences after saving, and judge the result in the mix.
+
 ## Examples
 
 For a new rhythmic sketch on a verified empty 4/4 copy with Operator, use these operations. Adapt notes to the song. A part creates a new track with alias + instrument, or uses an earlier alias or zero-based track. Bar numbers start at one. Rows are numeric pitch, clip-relative start and duration in quarter notes, integer velocity.

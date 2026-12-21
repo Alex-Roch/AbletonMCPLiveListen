@@ -39,6 +39,7 @@ import note_edits
 import plugins
 import presets
 import serum_design as serum
+import serum_modules
 import efficient
 import retention
 import tap
@@ -901,12 +902,21 @@ async def preset_search(
 
 
 @app.tool()
+async def serum_tables(query: str = "", limit: int = 12) -> dict:
+    """Find supported Serum wavetable WAVs by path substring. Use exact keys in serum_design modules.tables."""
+    return dict(tables=serum_modules.search(query, limit))
+
+
+@app.tool()
 async def serum_profile(
-    session: str, key: str | None = None, saved_track: int | None = None
+    session: str,
+    key: str | None = None,
+    saved_track: int | None = None,
+    modules: bool = False,
 ) -> dict:
     """Read Serum 2 controls, units, SHA and session listening history for Init or a preset key. saved_track reads a clean Set's stored controls or checks them against key."""
     async with lock:
-        return serum.profile(bind(live(), session), key, saved_track)
+        return serum.profile(bind(live(), session), key, saved_track, modules)
 
 
 @app.tool()
@@ -914,15 +924,16 @@ async def serum_design(
     session: str,
     name: str,
     intent: str,
-    changes: dict[str, float],
+    changes: dict[str, float] | None = None,
     key: str | None = None,
     base_sha256: str | None = None,
+    modules: serum_modules.Modules | None = None,
 ) -> dict:
-    """Write an immutable local Serum 2 patch from Init or a parent key + base_sha256. Use serum_profile units. Audition with try_preset."""
+    """Create a Serum patch from Init or key + base_sha256. See serum_profile(modules=true) for matrix, LFO points, tables and serial FX. Audition with try_preset."""
     async with lock:
         b = bind(live(), session)
         require(not pending(b), "Finish previous audition")
-        return serum.design(b, name, intent, changes, key, base_sha256)
+        return serum.design(b, name, intent, changes or {}, key, base_sha256, modules)
 
 
 @efficient.audition_tool(app)
@@ -964,8 +975,10 @@ async def try_preset(
             if key.startswith(presets.PROJECT) or compare_key is not None:
                 require(not editor, "Use rack mode for project patches")
                 spec["serum_build"] = serum.version()
+                serum_modules.verify_tables(b, entry)
             if compare_key is not None:
                 spec["reference"] = presets.serum_info(compare_key, b.expected.parent)
+                serum_modules.verify_tables(b, spec["reference"])
                 require(
                     spec["reference"]["sha256"] != entry["sha256"], "Identical patches"
                 )

@@ -12,6 +12,7 @@ from pathlib import Path
 from bridge import check_copy
 from listening import require
 import presets
+import serum_modules as sm
 
 TABLE = "S2 Tables/Default Shapes.wav"
 MAX = 16 * 1024**2
@@ -338,7 +339,7 @@ def compare_controls(tree, other):
     return dict(checked=checked, differences=changes)
 
 
-def profile(b, key, saved_track=None):
+def profile(b, key, saved_track=None, modules=False):
     build = version()
     saved = None
     if saved_track is not None:
@@ -349,6 +350,8 @@ def profile(b, key, saved_track=None):
         entry, meta, tree = source(b.expected.parent, key, build)
         if saved:
             saved.update(compare_controls(tree, stored))
+            if modules:
+                saved["module_differences"] = sm.compare(tree, stored)
     receipt = None
     if entry:
         path = b.folder / ("serum-" + entry["sha256"] + ".json")
@@ -357,6 +360,7 @@ def profile(b, key, saved_track=None):
     tempo = b.song()["tempo"]
     return dict(
         build=build,
+        **(dict(modules=sm.describe(tree), guide=sm.guide()) if modules else {}),
         preset=entry or ("saved state" if saved else "Init"),
         saved=saved,
         author=meta.get("presetAuthor", ""),
@@ -370,7 +374,7 @@ def profile(b, key, saved_track=None):
     )
 
 
-def design(b, name, intent, changes, key=None, base_sha256=None):
+def design(b, name, intent, changes, key=None, base_sha256=None, modules=None):
     import serum2_preset_loader as loader
 
     require(
@@ -378,8 +382,8 @@ def design(b, name, intent, changes, key=None, base_sha256=None):
         "Use a short ASCII title, letters, digits, spaces and hyphens",
     )
     require(
-        1 <= len(intent.strip()) <= 300 and 1 <= len(changes) <= 54,
-        "Supply intent and 1–54 controls",
+        1 <= len(intent.strip()) <= 300 and len(changes) <= 54 and (changes or modules),
+        "Supply intent and up to 54 controls or modules",
     )
     build = version()
     require(build == "2.0.23", "Design validated only with Serum 2.0.23")
@@ -389,9 +393,28 @@ def design(b, name, intent, changes, key=None, base_sha256=None):
         base_sha256 == (parent and parent["sha256"]),
         "Inspect the current parent with serum_profile first",
     )
+    table_hashes = {}
+    if parent:
+        sm.verify_tables(b, parent)
+        receipt = b.folder / ("serum-" + parent["sha256"] + ".json")
+        if receipt.is_file() and not receipt.is_symlink():
+            table_hashes = json.loads(receipt.read_text(encoding="utf8")).get(
+                "table_hashes", {}
+            )
+    advanced = False
+    if modules:
+        initial = sm.describe(tree)
+        hashes = sm.apply(tree, modules)
+        current = sm.describe(tree)
+        advanced = current != initial
+        table_hashes = {
+            k: v for k, v in table_hashes.items() if k in current["tables"].values()
+        }
+        table_hashes.update({modules.tables[k]: v for k, v in hashes.items()})
     before = {k: edit(tree, k, v) for k, v in changes.items()}
     require(
-        any(
+        advanced
+        or any(
             v is None or not math.isclose(v, changes[k], abs_tol=1e-7)
             for k, v in before.items()
         ),
@@ -409,6 +432,7 @@ def design(b, name, intent, changes, key=None, base_sha256=None):
     header, decoded = loader.decode_preset_bytes(raw)
     require(
         header["presetName"] == name
+        and (not modules or not sm.compare(tree, decoded))
         and all(
             math.isclose(get(decoded, k), v, abs_tol=1e-6) for k, v in changes.items()
         ),
@@ -438,6 +462,10 @@ def design(b, name, intent, changes, key=None, base_sha256=None):
     record = dict(
         build=build, parent=parent, intent=intent, changes=changes, before=before
     )
+    if modules:
+        record["modules"] = modules.model_dump(exclude_defaults=True)
+    if table_hashes:
+        record["table_hashes"] = table_hashes
     receipt = b.folder / ("serum-" + digest + ".json")
     if not receipt.exists():
         with receipt.open("x", encoding="utf8") as f:
