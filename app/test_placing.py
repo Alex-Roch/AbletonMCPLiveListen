@@ -210,3 +210,33 @@ def test_changed_store_blocks_rollback(kick):
     with pytest.raises(ToolError, match="[Cc]hanged"):
         call("rollback")
     assert len(clips(b, index + 1)) == 4
+
+
+def test_long_sounds_stay_inside_the_section(kick, tmp_path):
+    b, sim, call, index, file = kick
+    long = tmp_path / "Boom.wav"
+    sf.write(long, np.sin(np.arange(SR * 3) / 8), SR)  # six beats
+    write(
+        call,
+        [dict(op="hits", track="Thump", bar=5, bars=2, grid="x...", path=str(long))],
+    )
+    assert spans(b, index)[16:] == [(16 + i, pytest.approx(17 + i)) for i in range(8)]
+    write(
+        call,
+        [
+            dict(
+                op="hits",
+                track="Thump",
+                bar=9,
+                bars=2,
+                grid="x",
+                step=4,
+                path=str(long),
+            )
+        ],
+        "whole bars",
+    )
+    assert spans(b, index)[24:] == [
+        (32, pytest.approx(36)),
+        (36, pytest.approx(40)),
+    ]

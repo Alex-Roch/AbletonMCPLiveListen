@@ -357,16 +357,17 @@ def hit(b, step):
             natural = model["end_time"] - model["start_time"]
             wanted = lengths(at, natural, spec["end"])
             require(
-                free(before["clips"], [(s, s + n) for s, n in zip(at, wanted)]),
+                free(before["clips"], [(t, t + n) for t, n in zip(at, wanted)]),
                 "Another clip is in the way. Clear the section first",
             )
-            copies(b, track, [(model["$id"], s) for s in at[:-1]])
-            if wanted[-1] < natural - LOOSE:
-                # Nothing follows to shorten the last hit, so it may not ring on.
+            fits = [t for t in at if t + natural <= spec["end"] + LOOSE]
+            copies(b, track, [(model["$id"], t) for t in fits])
+            for start, beats in list(zip(at, wanted))[len(fits) :]:
+                # These would ring past the section, so each is cut beforehand.
                 audio_clips.write(
-                    b, path, dict(loop_end=model["loop_start"] + wanted[-1] * rate)
+                    b, path, dict(loop_end=model["loop_start"] + beats * rate)
                 )
-            copies(b, track, [(model["$id"], at[-1])])
+                copies(b, track, [(model["$id"], start)])
             arrange.delete(b, track, [model["$id"]])
             now = arrange.read(b, track)
             new = in_order([c for c in now if c["$id"] not in known])
