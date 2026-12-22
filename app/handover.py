@@ -35,6 +35,9 @@ ROLES = re.compile(
     re.I,
 )
 ROUTE = re.compile(r"(?:Audio|Midi)(?:In|Out)/Track\.(\d+)/")
+# Measured in Live 12.4: a muted track still feeds a sidechain before its mixer.
+# Only the Post Mixer tap goes quiet, and a muted group stops neither.
+POST_MIXER = "/TrackOut"
 
 
 def value(node, path, default=""):
@@ -57,15 +60,22 @@ def devices(chain, where=()):
     """Every device with a key that survives edits elsewhere, racks included."""
     for node in chain if chain is not None else ():
         key = (*where, node.tag, node.get("Id"))
-        trigger = None
+        trigger = tap = None
         if node.tag not in envelopes.RACKS:
             side = next(node.iter("SideChain"), None)
             if side is not None and value(side, "OnOff/Manual") == "true":
-                routes = (ROUTE.match(t.get("Value", "")) for t in side.iter("Target"))
-                trigger = next((r[1] for r in routes if r), None)
+                for target in side.iter("Target"):
+                    if route := ROUTE.match(target.get("Value", "")):
+                        trigger, tap = route[1], target.get("Value")
+                        break
         yield (
             key,
-            dict(name=label(node), on=value(node, "On/Manual") == "true", duck=trigger),
+            dict(
+                name=label(node),
+                on=value(node, "On/Manual") == "true",
+                duck=trigger,
+                cut_by_mute=bool(tap and tap.endswith(POST_MIXER)),
+            ),
         )
         for branch in node.findall("Branches/*"):
             inner = next(branch.iter("Devices"), None)
@@ -256,7 +266,14 @@ def ducking(source, copy):
             if silent(copy, device["duck"]) and not (
                 old and silent(source, device["duck"])
             ):
-                out.append(f"'{key_track['name']}' triggers {name} and is muted")
+                if key_track["muted"] and device["cut_by_mute"]:
+                    note = "is muted, which stops the ducking"
+                else:
+                    note = (
+                        "is silent but still ducks it. Check that this follows the new "
+                        "kick"
+                    )
+                out.append(f"'{key_track['name']}' triggers {name} and {note}")
             ends = max((c[1] for c in key_track["clips"]), default=0)
             music = max(
                 (c[1] for i in within(copy, ident) for c in tracks[i]["clips"]),
@@ -305,8 +322,10 @@ def switched(source, copy):
 def leftovers(source, copy):
     """Outermost tracks that played in the original and are silent now."""
     out, retired = [], []
+    keys = {device["duck"] for _, _, device in duckers(copy)}
     for ident, t in copy["tracks"].items():
-        if not t["muted"] or silent(copy, t["group"]):
+        # The ducking section already covers a silent trigger.
+        if ident in keys or not t["muted"] or silent(copy, t["group"]):
             continue
         inside = within(copy, ident)
         if t["name"].startswith(OLD):
@@ -354,7 +373,7 @@ def check_retire(b, index):
         require(
             not places,
             f"'{row['name']}' triggers the ducking on {', '.join(places or [])}. "
-            "Play the new kick there, or use set mute if the ducking should stop",
+            "Play the new kick there, or mute it with set and keep it as a silent trigger",
         )
 
 

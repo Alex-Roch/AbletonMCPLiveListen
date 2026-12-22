@@ -24,7 +24,7 @@ AMLL starts with `remix_status(overview=true)`. Inspection alone never makes a c
 
 Call `save_remix`, then `finish_check`. It compares the last save with the untouched original and returns only what is still open:
 
-- **ducking**: a sidechained device that is now off, a trigger track that is muted or runs out of clips, and new tracks outside the ducked group. The Live API does not show a plug-in's sidechain source, so this comes from the saved file.
+- **ducking**: a sidechained device that is now off, a trigger track that went silent or runs out of clips, and new tracks outside the ducked group. In Live 12.4 a muted track still feeds a sidechain tapped Pre FX or Post FX. Muting stops only a Post Mixer tap, and muting the group around the trigger stops neither. The Live API does not show a plug-in's sidechain source, so this comes from the saved file.
 - **switched_off**: other devices that were on in the original
 - **muted_leftovers** and **retired**: tracks that no longer play
 - **missing_in_repeats**: layers absent where most of an earlier eight-bar block returns. Gaps the original already had are left out.
@@ -33,7 +33,7 @@ Call `save_remix`, then `finish_check`. It compares the last save with the untou
 
 Each point can be deliberate, so nothing is blocked or changed. The owner's style lines come back with it. AMLL does not judge them. Bass placement, for example, is left to the agent and the style file.
 
-**Retiring a replaced track.** `{"op":"retire","track":"Old drums"}` in `compose_batch` mutes the track or group, colors it grey and puts `(old)` before its name. It rolls back like any other edit. A track that triggers a sidechain is refused.
+**Retiring a replaced track.** `{"op":"retire","track":"Old drums"}` in `compose_batch` mutes the track or group, colors it grey and puts `(old)` before its name. It rolls back like any other edit. A track that triggers a sidechain is refused. Play the new kick there, or mute it with `set` and keep it as a silent trigger.
 
 **Removing retired tracks.** `remove_retired` saves the copy, writes `<name> complete.als` beside it, checks that file and then deletes the retired tracks and saves again. It refuses when another track still takes a signal from one of them. Tracks the original already named `(old)` are never touched. Earlier tickets cannot be rolled back afterwards. Open the complete version to get everything back.
 

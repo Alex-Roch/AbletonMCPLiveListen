@@ -21,10 +21,19 @@ from test_composition import PART, session  # noqa: F401
 BAR = 4
 
 
-def device(tag="Eq8", ident=0, on=True, name="", key=None, sidechain=True, inner=""):
+def device(
+    tag="Eq8",
+    ident=0,
+    on=True,
+    name="",
+    key=None,
+    sidechain=True,
+    inner="",
+    tap="PostFxOut",
+):
     side = (
         f'<SideChain><OnOff><Manual Value="{str(sidechain).lower()}"/></OnOff><RoutedInput>'
-        f'<Routable><Target Value="AudioIn/Track.{key}/PostFxOut"/></Routable></RoutedInput></SideChain>'
+        f'<Routable><Target Value="AudioIn/Track.{key}/{tap}"/></Routable></RoutedInput></SideChain>'
         if key
         else ""
     )
@@ -123,7 +132,8 @@ def test_finds_what_the_first_remix_left_open(tmp_path):
     found = handover.compare(source, copy)
     assert found["ducking"] == [
         "Ducker on 'music' is off, so nothing ducks there",
-        "'kick' triggers Ducker on 'music' and is muted",
+        "'kick' triggers Ducker on 'music' and is silent but still ducks it. "
+        "Check that this follows the new kick",
         "'kick' triggers Ducker on 'music' and has no clips after bar 16",
         "New tracks outside 'music' are not ducked: Mist | Gm9, Drums / two-step",
     ]
@@ -184,6 +194,29 @@ def activators(sim):
             object.__setattr__(t, name, False)
         if "track_activator" not in t.mixer_device.__dict__:
             object.__setattr__(t.mixer_device, "track_activator", Activator(t))
+
+
+@pytest.mark.parametrize(
+    "tap,own,note",
+    [
+        ("TrackOut", True, "is muted, which stops the ducking"),
+        ("TrackOut", False, "still ducks it"),
+        ("PostFxOut", True, "still ducks it"),
+        ("PreFxOut", True, "still ducks it"),
+    ],
+)
+def test_a_muted_trigger_stops_only_after_its_mixer(tmp_path, tap, own, note):
+    def build(name, muted):
+        rows = [
+            track(1, "drums", kind="Group", muted=muted and not own),
+            track(2, "kick", clip(1), group=1, muted=muted and own),
+            track(3, "pad", clip(1), devices=device("Compressor2", key=2, tap=tap)),
+        ]
+        return handover.load(saved(tmp_path / name, *rows))
+
+    found = handover.compare(build("a.als", False), build("b.als", True))
+    assert len(found["ducking"]) == 1 and note in found["ducking"][0]
+    assert found.get("muted_leftovers", []) == ([] if own else ["drums (group of 1)"])
 
 
 def test_retire_rolls_back_and_spares_the_trigger(session, monkeypatch):  # noqa: F811

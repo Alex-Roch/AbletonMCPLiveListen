@@ -1,6 +1,6 @@
 # Improvement plan 2: from working edits to better music
 
-Status: Phase 1, the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. The rest is a proposal, and Phase 0 has not been run yet. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
+Status: Phase 1, the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. Phase 0 is answered below. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
 
 It draws on three sources: the agent's notes from a full remix, the owner's listening review, and a read-only comparison of the saved remix with its original. Song, track and sample names are left out.
 
@@ -21,7 +21,7 @@ Five changes matter most:
 | Review point | What the file shows | Where the fix belongs |
 | --- | --- | --- |
 | Bass is off time | All 12 bass clips start 0.15 to 0.25 beats late (56 to 94 ms). 115 of 164 bass notes are off the 16th grid. Every drum note is on it. The original bass is fully on the grid and starts on beat 1. | The agent did this on purpose to clear the kick. Style file. Many genres place bass off the beat, so AMLL should not judge it. |
-| Sidechain left off | The ducker is off and its trigger, the original kick track, is muted. **The new bass tracks also sit outside the group that the ducker processes**, so turning it on would not have ducked them. | AMLL. It creates tracks at the end of the Set and says nothing about ducking. |
+| Sidechain left off | The ducker is off. Its trigger, the original kick track, is muted, though Phase 0 showed that this alone would not stop it. **The new bass tracks also sit outside the group that the ducker processes**, so turning it on would not have ducked them. | AMLL. It creates tracks at the end of the Set and says nothing about ducking. |
 | Hats lack movement | The grid offers only three velocities: 55, 90 and 115. Every ghost shaker hit in the song is exactly 55. | AMLL. The tool limited the result. |
 | Shaker is loud and sharp | Its pad was raised by 4 dB after a two-bar comparison in the second drop. The original shaker was not playing there, but it is stacked with the new one in the first drop. | AMLL needs per-track levels and a comparison between sections. |
 | Unclear leftovers | Five source tracks and two groups are muted but still present. Four audible source layers from the first drop, including the shaker, never return in the second. | AMLL should list both. |
@@ -45,12 +45,16 @@ The 2 kHz point needs care. The dry shaker sample is strongest from 5 to 10 kHz 
 
 ### Phase 0: Test four Live behaviours first
 
-These decide the sidechain design. They run on a scratch Set, not a song.
+These decide the sidechain design. They ran on a scratch Set in Live 12.4, not a song.
 
-1. Does a muted track still feed a plug-in's sidechain when tapped Post FX? I found no official answer.
-2. Does a track created at an index inside a group join that group? The API can read a track's group but cannot group or move tracks.
-3. Does a clone of a grouped track stay in the group?
-4. Can several tracks be recorded at once in one pass without changing the sound?
+| Question | Answer |
+| --- | --- |
+| Does a muted track still feed a sidechain? | **Yes** with the Pre FX and Post FX taps. Muting stops only Post Mixer. Muting the group around the trigger stops neither. Measured with Live's Compressor, not a plug-in. |
+| Does a track created inside a group join it? | **Yes**, if it is inserted before the group's last track. Right after the last track it stays outside. |
+| Does a clone of a grouped track stay in the group? | **Yes.** |
+| Can several tracks be recorded in one pass? | **Yes.** Eight tracks and Main recorded together. Main differed from a normal recording no more than two normal recordings differ from each other. Live still holds the files when upstream reads them, so AMLL has to wait, as it does for Main. |
+
+So a new kick can use a muted old kick track as a silent trigger, and a new bass can join the ducked group.
 
 ### Phase 1: Style file and handover check
 
