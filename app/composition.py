@@ -413,7 +413,7 @@ def plan_hits(b, song, item, index, tracks, intervals, specs):
     spec = dict(
         kind="hits",
         track=index,
-        at=placing.starts(item.grid, item.step, span),
+        starts=placing.starts(item.grid, item.step, span),
         end=span.end,
         **{
             k: getattr(item, k)
@@ -439,7 +439,9 @@ def plan_hits(b, song, item, index, tracks, intervals, specs):
     )
     taken = [
         (at, at + n)
-        for at, n in zip(spec["at"], placing.lengths(spec["at"], natural, span.end))
+        for at, n in zip(
+            spec["starts"], placing.lengths(spec["starts"], natural, span.end)
+        )
     ]
     for left, right in taken:
         require(
@@ -979,7 +981,7 @@ def expand(b, song, operations, mode):
             elif isinstance(item, Hits):
                 row.update(
                     bars=[item.bar, item.bar + item.bars - 1],
-                    hits=len(spec["at"]),
+                    hits=len(spec["starts"]),
                     sound=sound,
                 )
             elif isinstance(item, Section):

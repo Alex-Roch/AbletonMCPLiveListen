@@ -240,3 +240,21 @@ def test_long_sounds_stay_inside_the_section(kick, tmp_path):
         (32, pytest.approx(36)),
         (36, pytest.approx(40)),
     ]
+
+
+def test_live_may_name_an_untitled_track_after_its_first_hit(kick, monkeypatch):
+    b, sim, call, index, file = kick
+    b.send_command(
+        "lom_call", dict(path="live_set", method="create_audio_track", args=[-1])
+    )
+    track = sim.song.tracks[-1]
+    track.name = "9-Audio"
+    make = type(track).create_audio_clip
+
+    def named(self, path, at):
+        self.name = "9-Kick"
+        return make(self, path, at)
+
+    monkeypatch.setattr(type(track), "create_audio_clip", named)
+    ops = [dict(op="hits", track="9-Audio", bar=1, bars=1, grid="x.", path=str(file))]
+    assert len(write(call, ops)["changes"]) == 1

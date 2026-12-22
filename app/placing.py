@@ -320,7 +320,7 @@ def hit(b, step):
     before, spec = step["before"], step["spec"]
     track, tempo = before["track"]["$id"], b.song()["tempo"]
     known = {c["$id"] for c in before["clips"]}
-    at = spec["at"]
+    at = spec["starts"]
     # The pattern is copied from one prepared clip far behind everything else.
     far = max([spec["end"], *(c["end_time"] for c in before["clips"])]) + 64
     with upstream.playhead_put_back(), upstream.arms_put_back():
