@@ -20,6 +20,22 @@ AMLL starts with `remix_status(overview=true)`. Inspection alone never makes a c
 - For a standalone Python launch, use the setup variables below, including the same `AMLL_RUNS` as Codex, then run `& $python -B .\app\companion.py remix`. Disconnect other bridge clients first. A retry can reuse an unopened, byte-identical reservation.
 - For unsaved work, an unrecognized title or a separate project, use `new_destination` and Live **Save As** to the returned path. Verify the resulting session before continuing. For a duplicate you already made in Explorer, open it before editing and supply the absolute original and copy paths to `register_copy`. The files must still have identical bytes.
 
+## See the whole song
+
+`song_map` reads the saved Set and returns one compact page. It needs no playback, changes nothing and works on an original as well as on a copy.
+
+- **sections**: bars, how many layers play, which tracks come `in` and go `out`, the usual kick and snare beats, and the earlier passage a section `repeats`, with the layers it goes `without`. Sections follow your locators if there are at least two. Otherwise they start where enough layers or the snare change on a four-bar line.
+- **tracks**: probable role, group, fader level, the bars in which it sounds, the instrument or main sample, and whether it is muted, ducked or has automated volume
+- **sidechain**: each trigger, what it ducks, with which device and tap, and whether that device is off
+
+Numbers in sections are track indices. Roles come from names, sounds and drum pads, so an unusual name can mislead them. "Half time" and similar labels describe where the snare falls. The fader level is not loudness. Session clips, chance and automated mutes are not followed. `unsaved` means Live holds newer changes than the file.
+
+**Put a new track in a group.** Add `"group":"Instruments"` to a new `part`. Live has no command to move a track, so AMLL creates it in the right place. The group's ducking and effects then reach it.
+
+**Duck from the new kick.** `{"op":"effect","track":"sub","effect":"Compressor","sidechain":"Drums","tap":"Kick"}` adds a Compressor keyed from one Drum Rack pad, so hats and snares do not trigger it. `tap` is the pad's name or `Pre FX`, `Post FX` (default) or `Post Mixer`. Set Threshold, Ratio and Release with `controls`. A wrong name lists what Live offers and leaves nothing behind. On a scratch Set in Live 12.4 this lowered a held chord by about 21 dB on each hit with the drum track muted.
+
+The Live API cannot change the sidechain source of a plug-in. For those, change what the trigger track plays, or use Compressor.
+
 ## Finish a remix
 
 Call `save_remix`, then `finish_check`. It compares the last save with the untouched original and returns only what is still open:
@@ -220,7 +236,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 60-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 28 tools covering copy protection, lasting preferences, the closing check, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 61-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 29 tools covering copy protection, lasting preferences, the song map, the closing check, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 

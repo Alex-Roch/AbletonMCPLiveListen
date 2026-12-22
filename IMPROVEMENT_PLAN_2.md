@@ -1,6 +1,6 @@
 # Improvement plan 2: from working edits to better music
 
-Status: Phase 1, the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. Phase 0 is answered below. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
+Status: Phases 1 and 2, the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. Phase 0 is answered below. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
 
 It draws on three sources: the agent's notes from a full remix, the owner's listening review, and a read-only comparison of the saved remix with its original. Song, track and sample names are left out.
 
@@ -84,7 +84,7 @@ It reports and never blocks, because each item may be deliberate. The agent fixe
 
 **1.4 Skill.** Name tracks by role first, such as "Sub", "Reese" or "Drums / two-step". Replace "Mute only the old rhythm voices" with the retire step.
 
-### Phase 2: Song map and sidechain
+### Phase 2: Song map and sidechain (built)
 
 **2.1 `song_map`.** A compact table of sections against tracks, showing what is audible in each. It also gives volume, group, probable role, and drum feel per section (half time or full time). It replaces several `inspect_set` calls.
 
@@ -93,8 +93,8 @@ It reports and never blocks, because each item may be deliberate. The agent fixe
 **2.3 Keep ducking alive.**
 
 - Add `group` to new parts, so a new bass can join the group that is ducked.
-- Offer to place a new kick on the existing trigger track. The plug-in's routing then stays as the owner set it.
-- If Phase 0 rules that out, use Live's Compressor on the new tracks. Its sidechain input can be set by script.
+- A plug-in's trigger cannot be changed by script. It keeps following its own track, even muted, so its ducking keeps the old kick's rhythm.
+- For a kick with another rhythm, add Live's Compressor to the new tracks. It can be keyed from one Drum Rack pad, which leaves out hats and snares.
 - Confirm with a ducker on/off A/B that the level dips on the new kick.
 
 ### Phase 3: Groove and sound
