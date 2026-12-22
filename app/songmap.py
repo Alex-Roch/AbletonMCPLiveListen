@@ -141,10 +141,19 @@ def automated(track, control):
     )
 
 
+def clip_name(clip):
+    """Its name, or its file's when Live only calls it "Audio 2"."""
+    name = value(clip, "Name")
+    if re.fullmatch(r"(audio)?\s*\d*", name, re.I):
+        path = value(clip, "SampleRef/FileRef/Path")
+        name = re.split(r"[\\/]", path)[-1].rsplit(".", 1)[0]
+    return name
+
+
 def sound(track, clips):
     """The instrument, or the audio used most."""
     if track["node"].tag == "AudioTrack":
-        names = Counter(value(c, "Name") for c in clips if value(c, "Name"))
+        names = Counter(name for c in clips if (name := clip_name(c)))
         return names.most_common(1)[0][0][:40] if names else ""
     chain = track["node"].find("DeviceChain/DeviceChain/Devices")
     for device in chain if chain is not None else ():
@@ -267,10 +276,15 @@ def repeat(grid, first, last):
         rows = grid[at : at + width]
         return {t: [r.get(t) for r in rows] for t in set().union(*rows)}
 
+    def alike(x, y):
+        """At least half of what the layer played comes back in place."""
+        played = [(p, q) for p, q in zip(x, y) if p or q]
+        return 2 * sum(p == q for p, q in played) >= len(played)
+
     now = layers(a)
     for start in range(0, a - width + 1):
         old = layers(start)
-        same = sum(now.get(t) == rows for t, rows in old.items())
+        same = sum(t in now and alike(rows, now[t]) for t, rows in old.items())
         if same >= 3 and same >= 0.4 * len(old) and (not best or same > best[0]):
             best = (same, start * BLOCK, old.keys() - now.keys())
     return best and best[1:]

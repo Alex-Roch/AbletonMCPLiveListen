@@ -52,7 +52,7 @@ def test_map_shows_sections_drums_and_sidechain(tmp_path):
         track(5, "Kick", "".join(clip(b) for b in range(9, 17)), muted=True),
         track(
             6,
-            "Undertow",
+            "Harbor",
             midi(9, 4, drop, loop=4) + midi(13, 4, half, loop=4),
             kind="Midi",
             devices=rack(k36="Boom", k38="Shell", k42="hat"),
@@ -71,7 +71,7 @@ def test_map_shows_sections_drums_and_sidechain(tmp_path):
     rows = {row[1]: dict(zip(r["columns"], row)) for row in r["tracks"]}
     assert rows["music"]["role"] == "group" and rows["Vocal"]["group"] == 0
     assert "ducked" in rows["Vocal"]["state"] and rows["Kick"]["state"] == "muted"
-    assert rows["Undertow"]["role"] == "drums" and rows["Mist"]["role"] == "low notes"
+    assert rows["Harbor"]["role"] == "drums" and rows["Mist"]["role"] == "low notes"
     assert rows["Mist"]["bars"] == "9, 13"
     assert r["sidechain"] == [
         "Kick (4) ducks music (0) with Ducker, Post FX. Trigger muted, still ducks"
@@ -163,12 +163,21 @@ def test_locators_and_automation_are_used(tmp_path):
     assert row["fader_db"] == -6.0 and row["state"] == "volume automated"
 
 
+def test_plain_clip_names_give_way_to_the_file(tmp_path):
+    text = clip(1, what="C:/x/dusty break").replace(
+        "<SampleRef>", '<Name Value="Audio 2"/><SampleRef>'
+    )
+    path = saved(tmp_path / "a.als", track(1, "5-Audio", text))
+    row = songmap.build(path, 120)["tracks"][0]
+    assert row[6] == "dusty break" and row[2] == "drums"
+
+
 def test_ranges_and_roles():
     assert songmap.ranges({0, 1, 2, 7}) == "1-3, 8"
     many = songmap.ranges(range(0, 40, 2))
     assert many.endswith("~") and many.count(",") == songmap.RANGES - 1
     for name, wanted in {
-        "91V_85_vocal_hook": "vocal",
+        "loop_85_vocal_hook": "vocal",
         "Sub": "sub",
         "Substance": "",
         "That one": "",
