@@ -289,6 +289,33 @@ def shape(clip, length, tempo):
     return dict(looping=False, loop_start=left, start_marker=left, loop_end=end), rate
 
 
+def astray(model, clip, start, beats):
+    """What a placed hit does not share with the prepared clip."""
+    want = dict(
+        arrange.shape(model)["content"],
+        starts=start,
+        ends=start + beats,
+        offset=model["loop_start"],
+        muted=False,
+    )
+    have = dict(
+        arrange.shape(clip)["content"],
+        starts=clip["start_time"],
+        ends=clip["end_time"],
+        offset=clip["loop_start"],
+        muted=clip["muted"],
+    )
+    return [
+        f"{k} {have.get(k)} instead of {v}"
+        for k, v in want.items()
+        if not (
+            abs(have[k] - v) < LOOSE
+            if type(v) in (int, float) and type(have.get(k)) in (int, float)
+            else have.get(k) == v
+        )
+    ]
+
+
 def hit(b, step):
     before, spec = step["before"], step["spec"]
     track, tempo = before["track"]["$id"], b.song()["tempo"]
@@ -343,20 +370,18 @@ def hit(b, step):
             arrange.delete(b, track, [model["$id"]])
             now = arrange.read(b, track)
             new = in_order([c for c in now if c["$id"] not in known])
-            sound = arrange.shape(model)["content"]
             require(
-                [c for c in now if c["$id"] in known] == before["clips"]
-                and len(new) == len(at)
-                and all(
-                    abs(c["start_time"] - s) < LOOSE
-                    and abs(c["end_time"] - s - n) < LOOSE
-                    and arrange.shape(c)["content"] == sound
-                    and abs(c["loop_start"] - model["loop_start"]) < LOOSE
-                    and c["muted"] is False
-                    for c, s, n in zip(new, at, wanted)
-                ),
-                "Live placed the hits differently",
+                [c for c in now if c["$id"] in known] == before["clips"],
+                "Other clips on the track changed",
             )
+            require(
+                len(new) == len(at), f"Live kept {len(new)} of {len(at)} placed hits"
+            )
+            for c, start, beats in zip(new, at, wanted):
+                odd = astray(model, c, start, beats)
+                require(
+                    not odd, f"The hit at beat {start:g} differs: {'; '.join(odd[:3])}"
+                )
         except BaseException:
             arrange.delete(
                 b,
