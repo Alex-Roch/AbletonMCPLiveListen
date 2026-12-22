@@ -12,6 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from MCP_Server import fake_live
 
 import companion as api
+import arrange
 import composition
 import efficient
 import units
@@ -158,6 +159,50 @@ def test_copy_section_round_trip(session):
     assert call("rollback", ticket=r["ticket"])["verified"] and b.fingerprint() == stamp
 
 
+def test_unwarped_copies_allow_rounding_only():
+    """Live 12.4.16 moved the loop end of an unwarped copy by 1e-7 s."""
+    clip = dict(
+        name="Glass",
+        loop_start=0.00799996878121878,
+        loop_end=0.30799996878121877,
+        start_marker=0.00799996878121878,
+        end_marker=0.5133332813020313,
+        content=dict(warping=False, gain=0.5),
+    )
+    rounded = dict(clip, loop_end=0.30799986378787125)
+    assert arrange.alike(clip, rounded)
+    assert not arrange.alike(clip, dict(clip, loop_end=0.3085))
+    assert not arrange.alike(clip, dict(clip, content=dict(warping=False, gain=0.4)))
+    warped = dict(clip, content=dict(warping=True, gain=0.5))
+    assert not arrange.alike(warped, dict(warped, loop_end=0.30799986378787125))
+
+
+def test_neighbour_noise_on_unwarped_audio(session, monkeypatch):
+    """Live 12.4.16 moved a touching unwarped clip's end by one float step."""
+    b, sim, call = session
+    audio = fake_live._new_audio_clip("/tmp/loop.wav")
+    end = 3.6363636363636362
+    values = dict(is_arrangement_clip=True, start_time=0.0, end_time=8.0)
+    for k, v in dict(values, warping=False, loop_end=end).items():
+        object.__setattr__(audio, k, v)
+    sim.song.tracks[2].arrangement_clips.append(audio)
+    stamp = b.fingerprint()
+    raw = b.client.send_command
+
+    def nudged(kind, params=None, *a, **k):
+        out = raw(kind, params, *a, **k)
+        if "duplicate_clip_to_arrangement" in str(params):
+            object.__setattr__(audio, "loop_end", 3.6363636363636367)
+        return out
+
+    monkeypatch.setattr(b.client, "send_command", nudged)
+    op = dict(op="copy", bar=1, bars=2, to_bar=3, times=3, tracks=[2])
+    r = call(operations=[op], apply=True)
+    assert r["verified"], r
+    assert audio.loop_end != end
+    assert call("rollback", ticket=r["ticket"])["verified"] and b.fingerprint() == stamp
+
+
 def test_copy_refusals(session):
     b, _, call = session
     write(call, [PART, dict(MORE, repeat=1)], "a")
@@ -244,6 +289,28 @@ def test_display_search_reads_only():
         with pytest.raises(RuntimeError, match="shows"):
             units.resolve(b, "id 1", info, bad)
     assert set(sent) == {"str_for_value"}
+
+
+def test_unmarked_plugin_switch():
+    def reply(kind, params):
+        return dict(
+            results=[
+                dict(
+                    status="success",
+                    result=dict(
+                        result="On" if c["params"]["args"][0] >= 0.5 else "Off"
+                    ),
+                )
+                for c in params["commands"]
+            ]
+        )
+
+    b = type("B", (), {"client": type("C", (), {"send_command": staticmethod(reply)})})
+    info = dict(name="Clip", min=0, max=1, is_quantized=False)
+    assert units.resolve(b, "id 1", info, "on") == 1
+    assert units.resolve(b, "id 1", info, "Off") == 0
+    with pytest.raises(RuntimeError, match="Clip shows Off to On"):
+        units.resolve(b, "id 1", info, "Half")
 
 
 def test_session_defaults_to_open_copy(monkeypatch):

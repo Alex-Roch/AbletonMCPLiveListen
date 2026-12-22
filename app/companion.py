@@ -401,7 +401,9 @@ async def remix_status(overview: bool = False) -> dict:
                             next_step="Verified saved copy. Inspect and hear before editing.",
                         )
         if state:
-            result["overview"] = efficient.overview(state)
+            result["overview"] = efficient.overview(
+                state, b.get("live_set tracks", "is_frozen")
+            )
         return result
 
 
@@ -416,7 +418,7 @@ async def inspect_set(
             return track_ops.inspect_track(b, track)
         result = b.inspect()
         if not detail:
-            result = efficient.overview(result)
+            result = efficient.overview(result, b.get("live_set tracks", "is_frozen"))
         if devices:
             result["browser"] = {}
             for category in ("instruments", "audio_effects", "midi_effects"):

@@ -316,10 +316,6 @@ def plan_copy(b, song, item, tracks, aliases, intervals):
         if not found:
             require(not item.tracks, f"{row['name']} has no clips in that section")
             continue
-        require(
-            row.get("is_frozen") is not True,
-            f"{row['name']} is frozen. Unfreeze the copy or list other tracks",
-        )
         held = intervals.setdefault(
             i, [(c["start_time"], c["end_time"]) for c in clips]
         )

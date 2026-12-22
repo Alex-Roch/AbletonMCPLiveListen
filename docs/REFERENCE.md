@@ -22,7 +22,7 @@ AMLL starts with `remix_status(overview=true)`. Inspection alone never makes a c
 
 ## Faster composing, arranging and measuring
 
-These work on the simulator. They have not been confirmed in Live yet, so use a disposable copy first.
+Checked in Live 12.4 on a 20-track copy. See the [listening log](../LISTENING.md#held-plans-section-copies-and-displayed-values).
 
 **Write a plan without sending it twice.** `compose_batch` holds a checked dry run. Write it with just the request ID and revision. To check and write in one call use `apply=true`. A failed check writes nothing either way. If the connection drops, resend the operations.
 
@@ -38,13 +38,13 @@ These work on the simulator. They have not been confirmed in Live yet, so use a 
 
 **Chords.** Any `notes` list accepts a list of pitches in the first position, such as `[[57,60,64,67],0,4,80]`.
 
-**Repeat a section.** `{"op":"copy","bar":1,"bars":8,"to_bar":9,"times":2}` copies bars 1-8 to 9-16 and 17-24 for MIDI and audio on every track. Limit it with `tracks`. Destinations must be empty, and a clip crossing the edge of the section stops the plan. Clip envelopes come along. Track automation does not.
+**Repeat a section.** `{"op":"copy","bar":1,"bars":8,"to_bar":9,"times":2}` copies bars 1-8 to 9-16 and 17-24 for MIDI and audio on every track. Limit it with `tracks`. Destinations must be empty, and a clip crossing the edge of the section stops the plan. Clip envelopes come along. Track automation does not. Frozen tracks can be copied and stay frozen.
 
 **Names and displayed values.** `track` accepts a unique track name. In `controls`, `index` is optional when the name is unique, and `"display":"800 Hz"` can replace `value`. Volume, pan and sends accept text such as `"-6 dB"` or `"25L"`. Plug-ins with unusual displays still need raw values.
 
 **Checks.** A batch scans the Set before the first write and after the last one, and stops if anything outside the plan changed. Each step still reads back its own result. An outside edit during a batch is therefore found at the end.
 
-**Measure a take.** `measure(take=...)` returns loudness, true peak, dynamics, band balance and stereo from a recording you already have. `measure(ticket=...)` shows A and what B changed. `reference` accepts a local audio file and adds EQ Eight suggestions. Nothing plays and nothing leaves the computer.
+**Measure a take.** `measure(take=...)` returns loudness, true peak, dynamics, band balance and stereo from a recording you already have. `measure(ticket=...)` shows A and what B changed. `reference` accepts a local audio file and adds EQ Eight suggestions. Nothing plays and nothing leaves the computer. Measure a take before the next listen, because older takes are released.
 
 **Shorter calls.** `session` defaults to the open verified copy. `rollback()` without a ticket reverts the latest change.
 

@@ -1,10 +1,12 @@
 """Copy whole Arrangement clips to later bars. Refuses anything it would cut or cover."""
 
+import math
+
 from MCP_Server import extended_tools as upstream
 
 import edits
 import track_ops
-from bridge import CLIP
+from bridge import CLIP, settle
 from listening import require
 
 EPS = 1e-6
@@ -31,6 +33,8 @@ def inside(clips, span, label, measure):
 def read(b, track_id):
     clips = b.get(f"id {track_id} arrangement_clips", CLIP)
     track_ops.content(b, clips)
+    for c in clips:
+        settle(c, c["content"])
     return clips
 
 
@@ -47,6 +51,22 @@ def shape(clip):
             notes, key=lambda n: (n["start_time"], n["pitch"], n["duration"])
         )
     return data
+
+
+def alike(source, copy):
+    """Equal content. Live rounds the times of unwarped audio, held in seconds."""
+    a, b = shape(source), shape(copy)
+    if unwarped(source):
+        for k in ("loop_start", "loop_end", "start_marker", "end_marker"):
+            x, y = a.pop(k), b.pop(k)
+            if not math.isclose(x, y, rel_tol=1e-6, abs_tol=2e-5):
+                return False
+    return a == b
+
+
+def unwarped(clip):
+    content = clip["content"]
+    return isinstance(content, dict) and content.get("warping") is False
 
 
 def snapshot(b, spec):
@@ -130,11 +150,13 @@ def duplicate(b, step):
             sorted(new, key=lambda c: c["start_time"]),
             strict=True,
         ):
+            source = old[s["id"]]
             require(
                 abs(c["start_time"] - at) < EPS
-                and abs(c["end_time"] - at - (s["end"] - s["start"])) < EPS
-                and shape(c) == shape(old[s["id"]]),
-                f"Copy of '{old[s['id']]['name']}' does not match its source",
+                and abs(c["end_time"] - at - (s["end"] - s["start"]))
+                < (1e-4 if unwarped(source) else EPS)
+                and alike(source, c),
+                f"Copy of '{source['name']}' does not match its source",
             )
     except BaseException:
         # Leave nothing half-copied. Only clips that were not there before.

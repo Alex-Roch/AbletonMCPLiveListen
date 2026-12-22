@@ -2,7 +2,7 @@
 
 Written 2026-12-22, before any code change. Baseline is commit `b3642d6`.
 
-**Status, 2026-12-22.** The parts that can be checked without Live are built. **Nothing has been run in Ableton yet.** Results are in [section 6](#6-results).
+**Status, 2026-12-22.** Phase 1 and parts of phases 2 to 4 are built and have been checked in Live 12.4 on a disposable copy. Results are in [section 6](#6-results). Sections 1 to 5 are the original plan, written before that.
 
 **Goal.** An agent given "remix this song" or "improve this mixdown" should find the Live tools easier than writing Python, spend fewer tokens on them, and wait less. The person at the computer should be able to install it, follow it and undo it without reading a manual.
 
@@ -110,18 +110,27 @@ Measured on the simulator with the same 24-track benchmark as section 1: 4 instr
 
 - **Input tokens missed the target slightly**: 50.6% of the original, against a target of under half. `apply=true` skips the separate dry run and costs about the same as the dry run alone.
 - **Tool list savings are smaller than planned.** The slimmer schemas worked, but the new options use most of what they freed.
-- Simulator requests are a fair guide to Live requests. Simulator seconds are not a guide to Live seconds.
+
+In Live, on a 20-track Set with 15 steps:
+
+| | Before | After |
+|---|---|---|
+| Write | 18.3 s, 716 requests | 8.3 s, 332 requests (−54%) |
+| Rollback | 13.1 s, 518 requests | 5.4 s, 228 requests (−56%) |
+
+- **Live requests missed the 60% target**: 54% fewer to write and 56% fewer to roll back. Time fell by 55% and 59%.
+- All three risks in section 5 were tested. Batches settled without the scans between steps. Copied audio needed two fixes for unwarped clips. Displayed values worked on the plug-ins tried, with a few refusals. Details are in the [listening log](LISTENING.md#held-plans-section-copies-and-displayed-values).
 
 | Item | State |
 |---|---|
-| 1.1–1.6 Composing and arranging | Built, simulator only |
-| 2.1 `measure` | Built, tested on generated signals |
+| 1.1–1.6 Composing and arranging | Built, checked in Live |
+| 2.1 `measure` | Built, checked in Live. Reference comparison only on generated signals |
 | 2.2 `mix_report` | Not built. Needs Live |
 | 3.1, 3.2 Schemas and optional `session` | Built |
 | 3.3 Default profile | Unchanged. Your decision |
 | 4.1 README and reference | Done |
 | 4.2 Claude Code and Claude Desktop setup | Not built. Needs Windows |
-| 4.3 `rollback` without a ticket | Built, simulator only |
+| 4.3 `rollback` without a ticket | Built, checked in Live |
 | 4.4 Empty, unsaved Set | Not built. Needs Live |
 
 ## Sources

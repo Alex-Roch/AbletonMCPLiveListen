@@ -369,8 +369,9 @@ def audition_tool(app, cache=True):
     return register
 
 
-def overview(state):
+def overview(state, frozen=()):
     s = state["song"]
+    held = {t["$id"] for t in frozen if t.get("is_frozen") is True}
 
     def track(t, i):
         clips = t.get("clips", [])
@@ -381,7 +382,8 @@ def overview(state):
             out=route.get("display_name") if isinstance(route, dict) else route,
             flags=[
                 k for k in ("mute", "solo", "arm", "is_foldable") if t.get(k) is True
-            ],
+            ]
+            + (["is_frozen"] if t["$id"] in held else []),
             devices=[d["name"] for d in t["devices"]],
             clips=len(clips),
             beats=[

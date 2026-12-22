@@ -1,5 +1,27 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## Held plans, section copies and displayed values
+
+Live 12.4 Suite on Windows, 2026-12-21, on a fresh copy of the 20-track group test Set at 132 BPM. This was a check of behaviour and timing, not of music. No audio was judged by ear. After each batch was rolled back, a scan of the Set matched the scan taken before it.
+
+| Same 15 steps (2 mutes, 2 Operators with 8 clips and 512 notes, 4 mixer values, Reverb) | Before (b3642d6) | After |
+|---|---|---|
+| Write | 18.31 s, 716 requests | 8.25 s, 332 requests |
+| Rollback | 13.11 s, 518 requests | 5.43 s, 228 requests |
+
+- **Copy.** Bars 1-8 of 14 tracks to bars 33-48, 36 clips including audio, Serum racks, a nested group and a frozen track: 6.58 s to write, 4.04 s to roll back.
+- **Sound of a copy.** Two bars recorded solo from the source and the copy correlated at 1.0000 with equal level, for the frozen Operator track and for the audio track.
+- **Displayed values.** 306 of 316 values tried on Transient Shaper, Pro-Q 4, Utility, EQ Eight, Operator and a Serum rack read back exactly. Four differed only in form (`-40` and `-40.0`). Six were refused: the Transient Shaper's Off/On switch (fixed since), Utility's Mid/Side Balance and Operator's Ae Retrig. Those last two still need raw values.
+- **Mix comparison.** Volume from its current level to -14 dB over two bars took 12.26 s including both captures. `measure(ticket=...)` took 0.24 s and reported -0.66 LUFS.
+- **Outside change.** A fader moved by other means after the first step was reported by track name at the final check. The batch stopped and left everything for inspection.
+
+Live behaviour found here and now handled:
+
+- Copies of unwarped audio come back with loop times about 1e-7 s off.
+- Placing a clip against an unwarped clip can move that clip's stored end by one floating-point step.
+- Clips on frozen tracks can be copied with `duplicate_clip_to_arrangement`.
+- Group tracks refuse to list Arrangement clips.
+
 ## External recordings and modulation on parallel Serum effects
 
 Live 12.4 Suite, Serum 2.0.23, 132 BPM study copy. I heard the opening eight bars (02e1b8b9) and wanted a pickup into bar 5 that left space for the rim and glass replies. I used two locally synthesized external stereo AIFFs at 48 kHz. Each comparison used identical MIDI within the pair, bars 3–4 with a bar of pre-roll. I heard all twelve takes through native audio. Times after capture include tool overhead from the last audio delivery to the decision.

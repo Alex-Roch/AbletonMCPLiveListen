@@ -80,6 +80,11 @@ def resolve(b, path, info, wanted):
     ends = shown(b, path, [low, high])
     limits = [parse(t) for t in ends]
     span = f"{name} shows {ends[0]} to {ends[1]}"
+    # Many plug-in switches read Off and On but are not marked as stepped.
+    if goal is None:
+        for value, text in zip((low, high), ends):
+            if text.casefold() == wanted.strip().casefold():
+                return value
     require(
         goal is not None and not math.isnan(goal[0]), f"Cannot read '{wanted}'. {span}"
     )

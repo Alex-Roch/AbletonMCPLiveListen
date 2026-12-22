@@ -18,6 +18,17 @@ CLIP = "name start_time end_time start_marker end_marker loop_start loop_end loo
 VIEW = "selected_track selected_scene highlighted_clip_slot detail_clip"
 
 
+TIMES = "start_time end_time start_marker end_marker loop_start loop_end".split()
+
+
+def settle(clip, source):
+    """Drop float noise. Live rewrites an unwarped clip's times when a neighbour lands."""
+    if isinstance(source, dict) and source.get("warping") is False:
+        for k in TIMES:
+            if isinstance(clip.get(k), float):
+                clip[k] = round(clip[k], 9)
+
+
 def idle(s):
     for key in "is_playing record_mode session_record back_to_arranger punch_in punch_out".split():
         require(s.get(key) is False, "Stop first and check " + key)
@@ -358,6 +369,9 @@ class Bridge:
                         )
                     )
         self.populate(jobs)
+        for t in state["tracks"]:
+            for c in t["clips"]:
+                settle(c, c.get("source"))
         # A human can move a warp anchor without changing a clip boundary.
         # Include the map in the baseline key and rollback checks.
         maps = [

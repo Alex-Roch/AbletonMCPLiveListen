@@ -21,7 +21,7 @@ Use the public ableton_live tools. Start with remix_status(overview=true). Read 
 
 - session defaults to the open verified copy. track accepts a unique name. Volume, pan and sends accept "-6 dB" or "25L", and controls accept display="800 Hz" with a name.
 - To arrange, use copy: bar, bars, to_bar, times and optional tracks. It needs empty destination bars. Then vary the copies with patch or mute. Check the joins by ear.
-- For a mixdown, listen first, then measure(take=...) for loudness, peaks, band balance and stereo. Pass reference for a local reference track. Change one problem at a time with mode="mix", and use measure(ticket=...) to confirm the change. Decide by ear, not by numbers.
+- For a mixdown, listen first, then measure(take=...) for loudness, peaks, band balance and stereo before the next listen releases it. Pass reference for a local reference track. Change one problem at a time with mode="mix", and use measure(ticket=...) to confirm the change. Decide by ear, not by numbers.
 
 ## Examples
 
