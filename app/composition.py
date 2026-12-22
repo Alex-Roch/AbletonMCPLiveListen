@@ -1116,7 +1116,7 @@ def only_planned(before, after, steps):
         elif kind in ("midi", "copy", "hits"):
             mine = step.get("owned_clips") or [step["clip"]]
             y["clips"] = [c for c in y["clips"] if c["$id"] not in mine]
-            if AUTO_NAME.match(x["name"]):  # the first clip can name the track
+            if AUTO_NAME.match(x.get("name", "")):  # the first clip can name the track
                 x.pop("name", None)
                 y.pop("name", None)
     for key in ("song", "returns", "main"):

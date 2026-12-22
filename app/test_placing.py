@@ -257,4 +257,10 @@ def test_live_may_name_an_untitled_track_after_its_first_hit(kick, monkeypatch):
 
     monkeypatch.setattr(type(track), "create_audio_clip", named)
     ops = [dict(op="hits", track="9-Audio", bar=1, bars=1, grid="x.", path=str(file))]
-    assert len(write(call, ops)["changes"]) == 1
+    ops.append(dict(ops[0], bar=2))
+    assert len(write(call, ops)["changes"]) == 2
+    ops = [dict(op="clear", track=len(sim.song.tracks) - 1, bar=1, bars=1)]
+    ops += [
+        dict(op="hits", track=ops[0]["track"], bar=1, bars=1, grid=g) for g in ("x",)
+    ]
+    write(call, ops, "again")
