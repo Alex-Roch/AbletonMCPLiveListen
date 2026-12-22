@@ -639,24 +639,24 @@ class Bridge:
                 stable(before[name]) == stable(now[name]),
                 "State changed during capture. Inspect " + name,
             )
-        wanted = before["view"]["selected_track"]
-        current = now["view"]["selected_track"]
         view = now["view"]
-        if current != wanted and isinstance(wanted, dict) and isinstance(current, dict):
-            extended_tools.select_again(
-                current["$id"], wanted["$id"], extended_tools.batch
-            )
-            view = self.get("live_set view", VIEW)
-        # Selecting a track can clear detail_clip, and opening a clip selects its
-        # track. A second round settles a clip that was open on another track.
-        for k in (
-            "selected_scene",
-            "highlighted_clip_slot",
-            "detail_clip",
-            "selected_track",
-            "highlighted_clip_slot",
-            "detail_clip",
-        ):
+
+        def select():
+            wanted, current = before["view"]["selected_track"], view["selected_track"]
+            if (
+                current != wanted
+                and isinstance(wanted, dict)
+                and isinstance(current, dict)
+            ):
+                extended_tools.select_again(
+                    current["$id"], wanted["$id"], extended_tools.batch
+                )
+                return self.get("live_set view", VIEW)
+            return view
+
+        view = select()
+        # Selecting a different track can clear detail_clip. Restore it last.
+        for k in ("selected_scene", "highlighted_clip_slot", "detail_clip"):
             val = before["view"][k]
             if isinstance(val, dict) and "$id" in val and val != view[k]:
                 self.send_command(
@@ -668,6 +668,8 @@ class Bridge:
                     ),
                 )
                 view = self.get("live_set view", VIEW)
+        # Opening a clip selects its track, though another one was selected.
+        select()
         now = self.state()
         for key in ("current_song_time", "start_time"):
             if abs(before["song"][key] - now["song"][key]) < 0.001:
