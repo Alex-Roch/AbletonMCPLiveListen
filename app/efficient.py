@@ -41,16 +41,17 @@ def input_schema(value):
             k == "title"
             or (k == "default" and (child is None or child is False))
             or (k == "additionalProperties" and child is False)
+            or k == "discriminator"
         ):
             continue
         if k in ("properties", "$defs"):
             out[k] = {name: input_schema(v) for name, v in child.items()}
-        elif k == "anyOf":
+        elif k in ("anyOf", "oneOf"):
             rest = [input_schema(v) for v in child if v != {"type": "null"}]
             if len(rest) == 1:
                 out.update(rest[0])
             else:
-                out[k] = rest
+                out["anyOf"] = rest
         else:
             out[k] = input_schema(child)
     return out

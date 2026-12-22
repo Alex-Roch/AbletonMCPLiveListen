@@ -211,7 +211,7 @@ class Swap(Operation):
     sound: sounds.Sound
 
 
-Step = (
+Step = Annotated[
     Part
     | Patch
     | Setting
@@ -223,8 +223,10 @@ Step = (
     | Copy
     | Clear
     | Hits
-    | Swap
-)
+    | Swap,
+    # Judge an operation by its own kind only, so one slip gives one error.
+    Field(discriminator="op"),
+]
 
 
 def grid_notes(grid, step, length, vary=0, swing=0):

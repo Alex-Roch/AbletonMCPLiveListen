@@ -664,9 +664,11 @@ class Bridge:
         for key in ("current_song_time", "start_time"):
             if abs(before["song"][key] - now["song"][key]) < 0.001:
                 now["song"][key] = before["song"][key]
+        moved = list(changes(stable(before), stable(now)))
         require(
             stable(before) == stable(now),
-            "Capture state mismatch. Inspect saved before/after files.",
+            "Live did not return to its state before the recording. Changed: "
+            + "; ".join(moved[:3]),
         )
 
     def budget_files(self):

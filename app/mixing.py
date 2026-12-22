@@ -290,7 +290,7 @@ def bands():
     from MCP_Server.mix_analysis import MASKING_BANDS
 
     return [
-        f"{name} {a:g}-{z:g}" if z < 1000 else f"{name} {a / 1000:g}-{z / 1000:g}k"
+        f"{name} {a:g}-{z:g}" if z <= 1000 else f"{name} {a / 1000:g}-{z / 1000:g}k"
         for name, a, z in MASKING_BANDS
     ]
 

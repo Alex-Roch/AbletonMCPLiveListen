@@ -160,7 +160,7 @@ def test_reports_every_sounding_track_once(studio):
     assert row(out, 4)["main_band"] == "brilliance"
     assert row(out, 4)["lufs"] < row(out, 3)["lufs"] - 25
     assert out["take"] and out["main"]["integrated_lufs"] > -30
-    assert "Pad (3)" in out["bands"]["mids 500-1k"]
+    assert "Pad (3)" in out["bands"]["mids 500-1000"]
 
 
 def test_a_ducked_bass_does_not_compete_with_the_kick(studio):

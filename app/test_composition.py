@@ -564,3 +564,10 @@ def test_native_clone_conflict_reports_partial(clone_session, monkeypatch):
     assert not result["verified"] and "uncertain" in result["recovery"]
     assert call(**args) == result and len(sim.song.tracks) == 4
     assert sim.song.tracks[2].mute and not sim.song.tracks[1].mute
+
+
+def test_one_slip_gives_one_error(session):
+    b, sim, call = session
+    with pytest.raises(ToolError) as error:
+        call(operations=[dict(op="effect", track=1, effect="Reverb", wet=1)])
+    assert "1 validation error" in str(error.value) and "effect.wet" in str(error.value)
