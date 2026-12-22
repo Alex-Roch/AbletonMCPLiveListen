@@ -194,7 +194,7 @@ def candidates(b, take, only_matched):
             require(
                 raw.parent == project / "Samples" / "Recorded"
                 and raw == Path(report["raw"])
-                and raw.name.startswith("MCP Rec master ")
+                and raw.name.lower().startswith("mcp rec master ")
                 and files["raw"]["sha"] == report["raw_sha256"],
                 "Wrong recording",
             )
@@ -220,6 +220,10 @@ def delete(b, tokens, matched_only, summary):
         for p, receipt in candidates(b, token, token not in tokens)
         if p.exists()
     }
+    remove(b, targets, summary)
+
+
+def remove(b, targets, summary):
     if not targets:
         return
     from bridge import check_copy
@@ -235,6 +239,30 @@ def delete(b, tokens, matched_only, summary):
             summary["freed_bytes"] += remove_owned(path, receipt)
         except Exception:
             summary["skipped"] += 1
+
+
+def release(b, files, previous):
+    """Drop the single tracks of a mix report once they are measured."""
+    summary = dict(freed_bytes=0, skipped=0)
+    if os.getenv("AMLL_KEEP_AUDIO") == "1" or previous is None:
+        return summary
+    try:
+        folder = project_root(b) / "Samples" / "Recorded"
+        targets = {
+            p: stamp(p)
+            for p in files
+            if p not in previous
+            and p.parent == folder
+            and re.fullmatch(
+                r"MCP Rec part\d+ \d+ \[\d{4}-\d\d-\d\d \d{6}\]\.(wav|aiff?)",
+                p.name,
+                re.I,
+            )
+        }
+        remove(b, targets, summary)
+    except Exception as exc:
+        summary["deferred"] = f"Old audio kept: {exc or type(exc).__name__}"
+    return summary
 
 
 def discard(b, takes):

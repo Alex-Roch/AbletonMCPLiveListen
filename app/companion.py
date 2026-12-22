@@ -46,6 +46,7 @@ import retention
 import tap
 import audio_clips
 import measure as measuring
+import mixing
 import samplers
 import handover
 import songmap
@@ -1729,6 +1730,18 @@ async def measure(
                 measuring.against, path, reference
             )
         return result
+
+
+@app.tool()
+async def mix_report(
+    session: str, bar: int, bars: int = 8, compare_bar: int | None = None
+) -> dict:
+    """Who does what in the mix: records every sounding track, group and return beside Main (1-16 bars, one or two passes) and returns per track fader, pan, solo and routing state, level as heard after its group, width and main band. bands names who leads each range. covered_pct is how much of a track lies 10 dB or more under the rest, normal for a background layer. compete lists pairs within 6 dB in one band, with the % of the rarer one's time. not_heard says why a track is silent. compare_bar adds level changes in a second section. Use it to find what to listen to, then judge by ear."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish pending audition first")
+        require(1 <= bars <= 16 and bar >= 1, "Report 1-16 bars")
+        return await mixing.run(b, bar, bars, compare_bar)
 
 
 @app.tool(structured_output=False)

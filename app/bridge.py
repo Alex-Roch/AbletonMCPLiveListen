@@ -136,6 +136,7 @@ class Bridge:
     observe_lane = None
     seen = {}
     standins = {}  # while a rollback is verified, records of clips Live renumbered
+    parts = {}  # during a mix report, the tracks to record by their stand-in name
 
     def __init__(self, folder=None, expected=None):
         self.folder = folder
@@ -184,6 +185,15 @@ class Bridge:
             if kind == "batch"
             else [dict(type=kind, params=params)]
         )
+        if self.parts:
+            for name, part in self.parts.items():
+                if kind == "lom_get" and params == dict(
+                    path=part["path"], properties=["name"]
+                ):
+                    return dict(name=name)
+            for x in steps:
+                if x["params"].get("property") == "input_routing_type":
+                    self.route(x["params"])
         creating = starting = False
         if not journal.is_read_only(kind, params):
             s = self.song()
@@ -221,12 +231,17 @@ class Bridge:
                 if starting:
                     tracks = self.get("live_set tracks", TRACK)
                     mine = [t for t in tracks if t["$id"] in self.temp]
+                    inputs = [p["name"] for p in self.parts.values()] + ["Resampling"]
                     require(
-                        len(mine) == 1
-                        and mine[0]["arm"] is True
-                        and mine[0]["input_routing_type"].get("display_name")
-                        == "Resampling"
-                        and mine[0]["current_monitoring_state"] == 2,
+                        sorted(
+                            str(t["input_routing_type"].get("display_name"))
+                            for t in mine
+                        )
+                        == sorted(inputs)
+                        and all(
+                            t["arm"] is True and t["current_monitoring_state"] == 2
+                            for t in mine
+                        ),
                         "Unsafe recording input",
                     )
                     for t in tracks:
@@ -267,23 +282,37 @@ class Bridge:
         if creating:
             rows = result["results"]
             require(
-                len(rows) == 2 and all(x["status"] == "success" for x in rows),
+                len(rows) == 2 * len(self.parts) + 2
+                and all(x["status"] == "success" for x in rows),
                 "Track creation failed. Inspect the disposable Set.",
             )
-            new = rows[1]["result"]["$id"]
-            require(
-                new not in self.pre_ids, "Existing track cannot be used as recorder"
-            )
-            self.temp.add(new)
+            for row in rows[1::2]:
+                new = row["result"]["$id"]
+                require(
+                    new not in self.pre_ids, "Existing track cannot be used as recorder"
+                )
+                self.temp[new] = None
         if self.taking and kind == "batch":
+            homes = {f"id {i} arrangement_clips": i for i in self.temp}
             for step, row in zip(steps, result["results"]):
-                if step["params"].get("path") in {
-                    f"id {i} arrangement_clips" for i in self.temp
-                }:
+                if step["params"].get("path") in homes:
                     items = row.get("result", {}).get("items", [])
                     if items:
-                        self.recorded = items[-1]
+                        self.temp[homes[step["params"]["path"]]] = items[-1]
         return result
+
+    def route(self, params):
+        """Point a recorder at its track by position, since tracks may share a name."""
+        value = str((params.get("value") or {}).get("$ref", ""))
+        where, _, name = value.rpartition(" ")
+        part = self.parts.get(name.strip("'\""))
+        if part is None or not where.endswith(" available_input_routing_types"):
+            return
+        rows = self.get(where, "display_name")
+        found = [i for i, r in enumerate(rows) if r["display_name"] == part["name"]]
+        # Live fills this list late. A missing entry makes upstream ask again.
+        if len(found) == part["of"]:
+            params["value"] = {"$ref": f"{where} {found[part['nth']]}"}
 
     async def tool(self, name, **args):
         result = await self.inner.call_tool(name, args)
@@ -686,42 +715,19 @@ class Bridge:
         run.mkdir()
         previous = retention.inventory(self)
         save(run / "before.json", before)
-        self.temp = set()
-        self.pre_ids = {t["$id"] for t in before["tracks"]}
-        self.song_id = s["$id"]
-        self.recorded = {}
-        self.owns_transport = False
-        self.taking = True
         start = time.monotonic()
-        # The companion serializes capture on its one upstream connection.
-        # Check duration and stability after recorder removal on Windows.
-        previous_settle = extended_tools.SETTLE_S
-        extended_tools.SETTLE_S = min(previous_settle, 0.05)
-        try:
-            try:
-                data = await self.tool(
-                    "render_and_analyze",
-                    source="master",
-                    start_beat=span.first,
-                    length_beats=span.length,
-                    keep_track=False,
-                )
-            except ToolError as exc:
-                # A stable-size Live WAV may still have an exclusive Windows writer.
-                # Only recover this specific post-stop read failure after upstream cleanup.
-                if (
-                    "Could not read the recording of master" not in str(exc)
-                    or not self.recorded
-                ):
-                    raise
-                data = {"file": self.recorded["file_path"], "reopened": True}
-        finally:
-            extended_tools.SETTLE_S = previous_settle
-            self.taking = False
-            with anyio.CancelScope(shield=True):
-                save(run / "after.json", self.state())
-                self.verify_restore(before)
-                self.composed_view = None
+        data = await self.record(
+            before,
+            run,
+            "render_and_analyze",
+            source="master",
+            start_beat=span.first,
+            length_beats=span.length,
+            keep_track=False,
+        )
+        (self.recorded,) = self.temp.values()
+        if data is None:
+            data = {"file": self.recorded["file_path"], "reopened": True}
         require(
             Path(self.recorded["file_path"]).samefile(data["file"]),
             "File/clip mismatch",
@@ -743,3 +749,99 @@ class Bridge:
         )
         retention.record(self, run, info, previous)
         return dict(directory=str(run / "audio"), report=info)
+
+    async def record(self, before, run, tool, **args):
+        """One real-time pass of an upstream recorder, with the Set checked after it.
+
+        self.temp holds the clip on each temporary track. None means that Live
+        still held a finished file when upstream tried to open it.
+        """
+        self.temp = {}
+        self.pre_ids = {t["$id"] for t in before["tracks"]}
+        self.song_id = before["song"]["$id"]
+        self.owns_transport = False
+        self.taking = True
+        # The companion serializes capture on its one upstream connection.
+        # Check duration and stability after recorder removal on Windows.
+        previous_settle = extended_tools.SETTLE_S
+        extended_tools.SETTLE_S = min(previous_settle, 0.05)
+        try:
+            data = await self.tool(tool, **args)
+        except ToolError as exc:
+            # A stable-size Live WAV may still have an exclusive Windows writer.
+            # Only recover this specific post-stop read failure after upstream cleanup.
+            if (
+                "Could not read the recording of " not in str(exc)
+                or not self.temp
+                or None in self.temp.values()
+            ):
+                raise
+            data = None
+        finally:
+            extended_tools.SETTLE_S = previous_settle
+            self.taking = False
+            with anyio.CancelScope(shield=True):
+                save(run / "after.json", self.state())
+                self.verify_restore(before)
+                self.composed_view = None
+        return data
+
+    async def capture_parts(self, bar, bars, parts):
+        """Main and several tracks in one pass: the usual take, and a file per part.
+
+        parts maps a stand-in name to the track's path, its name, and which of
+        the inputs with that name it is.
+        """
+        before = self.state()
+        s = before["song"]
+        check_copy(s, self.expected)
+        meter = (s["signature_numerator"], s["signature_denominator"])
+        span = Range(bar, bars, s["tempo"], meter, 0.5, 0)
+        size = (span.seconds(span.length) + 4) * 192000 * 8 * 5
+        size += (span.seconds(span.length) + 4) * 48000 * 8 * len(parts)
+        require(
+            self.audio_bytes() + size <= 1024**3,
+            "Audio budget reached. Archive this run before continuing.",
+        )
+        run = self.folder / uuid.uuid4().hex
+        run.mkdir()
+        previous = retention.inventory(self)
+        save(run / "before.json", before)
+        start = time.monotonic()
+        self.parts = parts
+        try:
+            await self.record(
+                before,
+                run,
+                "capture_stems",
+                tracks=[p["ask"] for p in parts.values()],
+                start_beat=span.first,
+                length_beats=span.length,
+                include_master=True,
+            )
+        finally:
+            self.parts = {}
+        clips = dict(zip([*parts, "Main"], self.temp.values(), strict=True))
+        lengths = {}
+        for name, clip in clips.items():
+            require(
+                abs(clip["start_time"] - span.first) < 0.001,
+                "Unexpected recording start",
+            )
+            beats = clip["end_time"] - clip["start_time"]
+            lengths[name] = ready(Path(clip["file_path"]), 10, span.seconds(beats))
+            extended_tools.check_recording(name, clip["file_path"], beats, span.length)
+        self.recorded = clips.pop("Main")
+        save(run / "recorded.json", self.recorded)
+        info = excerpt(
+            self.recorded["file_path"],
+            span,
+            run / "audio",
+            self.recorded["start_time"],
+            time.monotonic() - start,
+            "Live",
+            verified=lengths["Main"],
+        )
+        retention.record(self, run, info, previous)
+        files = {name: Path(clip["file_path"]) for name, clip in clips.items()}
+        return dict(directory=str(run / "audio"), report=info), files, previous
