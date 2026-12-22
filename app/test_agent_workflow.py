@@ -326,6 +326,26 @@ def test_display_search_reads_only():
     assert set(sent) == {"str_for_value"}
 
 
+def test_compressor_ratio_as_shown():
+    def text(v):
+        return "inf : 1" if v >= 1 else f"{1 / (1 - v):.2f} : 1"
+
+    def reply(kind, params):
+        return dict(
+            results=[
+                dict(status="success", result=dict(result=text(c["params"]["args"][0])))
+                for c in params["commands"]
+            ]
+        )
+
+    b = type("B", (), {"client": type("C", (), {"send_command": staticmethod(reply)})})
+    info = dict(name="Ratio", min=0, max=1, is_quantized=False)
+    for wanted, raw in (("4:1", 0.75), ("2.00 : 1", 0.5), ("8", 0.875), ("inf : 1", 1)):
+        assert abs(units.resolve(b, "id 1", info, wanted) - raw) < 0.002
+    with pytest.raises(RuntimeError, match="out of range"):
+        units.resolve(b, "id 1", info, "0.5:1")
+
+
 def test_unmarked_plugin_switch():
     def reply(kind, params):
         return dict(

@@ -30,7 +30,9 @@ def parse(text):
     text = str(text).strip()
     if text.upper() == "C":
         return 0.0, "pan"
-    match = NUMBER.match(text.replace("\u2212", "-"))
+    # A compressor ratio reads "4.00 : 1", up to "inf : 1".
+    text = re.sub(r"\s*:\s*1$", "", text.replace("\u2212", "-"))
+    match = NUMBER.match(text)
     if not match or match[2].casefold() not in SCALE:
         return None
     unit, factor = SCALE[match[2].casefold()]
