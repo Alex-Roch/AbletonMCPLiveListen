@@ -8,6 +8,7 @@ already ducks is therefore judged as ducked.
 
 import math
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 import anyio
 import numpy as np
@@ -251,25 +252,33 @@ def listen(every, files, take):
     """Measure each part, then carry the groups' gain down to their members."""
     rate = take["report"]["rate"]
     weight = ear(rate)
-    bus, gain, facts = {}, {}, {}
+    bus, gain = {}, {}
+
+    def facts_of(x):
+        return dict(describe(x, rate), energy=spectrum(x, rate))
+
+    known = [n for n in every if id(n) in files]
+    with ThreadPoolExecutor(4) as pool:
+        found = pool.map(lambda n: facts_of(read(files[id(n)], take)), known)
+        facts = {n["index"]: f for n, f in zip(known, found, strict=True)}
     # Members follow their group, so going backwards completes a group first.
     for n in reversed(every):
         if n["why"] is not None:
             continue
         key = n["index"]
-        path = files.get(id(n))
-        x = read(path, take) if path else bus.get(key)
-        if x is None:
-            continue
-        facts[key] = dict(describe(x, rate), energy=spectrum(x, rate))
-        if n["folder"] and path and key in bus:
-            before = spectrum(bus[key], rate)
+        inside = bus.pop(key, None)
+        if key not in facts:
+            if inside is None:
+                continue
+            facts[key] = facts_of(inside)
+        elif n["folder"] and inside is not None:
+            before = spectrum(inside, rate)
             gain[key] = np.clip(
                 facts[key]["energy"] / np.maximum(before, 1e-12), 0, 100
             )
         if n["parent"] is not None and not n["straight"]:
+            x = read(files[id(n)], take) if id(n) in files else inside
             bus[n["parent"]] = bus.get(n["parent"], 0) + x
-        bus.pop(key, None)
     for n in every:
         f = facts.get(n["index"])
         if f is None:
