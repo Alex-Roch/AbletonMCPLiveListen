@@ -119,6 +119,7 @@ def load(path):
             lane = node.find("DeviceChain/MainSequencer/Sample/ArrangerAutomation")
         clips = lane.find("Events") if lane is not None else None
         tracks[node.get("Id")] = dict(
+            node=node,
             name=value(node, "Name/EffectiveName"),
             group=value(node, "TrackGroupId", "-1"),
             folder=node.tag == "GroupTrack",
@@ -145,6 +146,7 @@ def load(path):
         if node.tag in ("MainTrack", "MasterTrack", "PreHearTrack")
     ] + [n for n in root.find("LiveSet/Tracks") if n.tag == "ReturnTrack"]
     return dict(
+        root=root,
         tracks=tracks,
         measure=beats,
         shared={

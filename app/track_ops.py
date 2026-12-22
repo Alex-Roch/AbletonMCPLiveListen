@@ -55,6 +55,25 @@ def layout(b, index, *, validate=True):
     return members
 
 
+def inside(b, tracks, group):
+    """A group's ID and its last direct member.
+
+    A track Live creates just before that member joins the group. One created
+    after it would land outside.
+    """
+    if isinstance(group, str):
+        group = edits.named(tracks, group, "group")
+    require(edits.at(tracks, group)["is_foldable"] is True, "Choose a group track")
+    members = layout(b, group, validate=False)
+    root = members[0]["$id"]
+    last = max(
+        i
+        for i, row in enumerate(members)
+        if (row.get("group_track") or {}).get("$id") == root
+    )
+    return root, group + last
+
+
 def inspect_track(b, index):
     """Show the clone boundary without requiring a writable or idle Set."""
     info = b.inspect(index)

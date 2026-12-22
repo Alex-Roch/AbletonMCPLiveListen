@@ -104,6 +104,7 @@ class Part(Section):
     track: Target | None = None
     alias: Alias | None = None
     instrument: str | None = None
+    group: Target | None = None
     pads: list[samplers.Pad] | None = Field(default=None, min_length=1, max_length=16)
     voice: samplers.Voice | None = None
     notes: Annotated[Notes, Field(max_length=256)] = Field(default_factory=list)
@@ -149,6 +150,8 @@ class Effect(Operation):
     op: Literal["effect"]
     track: Target
     effect: str
+    sidechain: Target | None = None
+    tap: str = "Post FX"
 
 
 class Clone(Operation):
@@ -371,6 +374,7 @@ def expand(b, song, operations, mode):
     aliases = {}
     intervals = {}
     specs = []
+    places = []  # each step's track position at the moment it runs
     deferred = []
     summary = []
     seen = set()
@@ -475,6 +479,9 @@ def expand(b, song, operations, mode):
             elif isinstance(item, Part):
                 new = index is None
                 require(
+                    new or item.group is None, "Live cannot move a track to a group"
+                )
+                require(
                     new == bool(item.instrument)
                     and new == bool(item.alias)
                     and item.name.strip(),
@@ -489,7 +496,11 @@ def expand(b, song, operations, mode):
                     require(item.alias not in aliases, "Duplicate alias")
                     index = len(order)
                     aliases[item.alias] = index
-                    order.append(index)
+                    parent, place = None, len(order)
+                    if item.group is not None:
+                        parent, sibling = track_ops.inside(b, tracks, item.group)
+                        place = order.index(sibling)
+                    order.insert(place, index)
                     label = item.alias
                     deferred.append(f"{number}: load {item.instrument} and verify")
                 elif index < len(tracks) or index in cloned:
@@ -538,6 +549,8 @@ def expand(b, song, operations, mode):
                     )
                     if new and r == 0:
                         spec.update(kind="instrument", instrument=item.instrument)
+                        if parent:
+                            spec.update(group=parent, at=place)
                         if item.voice or item.pads:
                             spec["voices"] = [
                                 v.model_dump(exclude_none=True)
@@ -626,6 +639,21 @@ def expand(b, song, operations, mode):
                         "Choose a track with audio output",
                     )
                 out.append(dict(kind="effect", track=index, effect=item.effect))
+                if item.sidechain is not None:
+                    require(
+                        item.effect == "Compressor", "Only Compressor takes a sidechain"
+                    )
+                    source = item.sidechain
+                    if isinstance(source, str):
+                        source = (
+                            aliases[source]
+                            if source in aliases
+                            else edits.named(tracks, source, "trigger track")
+                        )
+                    else:
+                        edits.at(tracks, source)
+                    require(source != index, "A track cannot duck itself")
+                    out[-1].update(source=order.index(source), tap=item.tap)
                 deferred.append(f"{number}: load {item.effect} and verify")
             elif isinstance(item, Copy):
                 out, cut = plan_copy(b, song, item, tracks, aliases, intervals)
@@ -694,6 +722,10 @@ def expand(b, song, operations, mode):
                     )
                     seen.add(key)
                 specs.append(spec)
+                v = spec["track"]
+                places.append(
+                    v if spec["kind"] == "clone" or v is None else order.index(v)
+                )
             require(len(specs) <= 64, "Use at most 64 expanded steps per batch")
             row = dict(op=item.op, track=index, target=label)
             if isinstance(item, Clone):
@@ -726,9 +758,8 @@ def expand(b, song, operations, mode):
         except Exception as exc:
             raise CheckFailed(f"Operation {number} before writing: {exc}") from exc
     final = {virtual: i for i, virtual in enumerate(order)}
-    for spec in specs:
-        if spec["kind"] != "clone" and spec["track"] is not None:
-            spec["track"] = final[spec["track"]]
+    for spec, place in zip(specs, places, strict=True):
+        spec["track"] = place
     for row in summary:
         if "tracks" in row and row["op"] == "copy":
             row["tracks"] = [final[t] for t in row["tracks"]]
@@ -789,6 +820,7 @@ def only_planned(before, after, steps):
     before, after = deepcopy(before), deepcopy(after)
     kinds = {s["spec"]["kind"] for s in steps}
     fields = {s["spec"].get("field") for s in steps}
+    inserted = "clone" in kinds or any("at" in s["spec"] for s in steps)
     new = {i for s in steps for i in s.get("owned_ids", [])}
     new |= {s["owned"] for s in steps if s["spec"]["kind"] == "instrument"}
     after["tracks"] = [t for t in after["tracks"] if t["$id"] not in new]
@@ -807,12 +839,12 @@ def only_planned(before, after, steps):
                         c.pop("end_time", None)
     # A rename or an inserted track changes the text of routes that mention it.
     # Live also renumbers tracks still carrying a default name like "4-Audio".
-    if "clone" in kinds or "name" in fields:
+    if inserted or "name" in fields:
         for state in (before, after):
             for t in state["tracks"] + state["returns"]:
                 for k in ROUTES:
                     t.pop(k, None)
-    if "clone" in kinds:
+    if inserted:
         for state in (before, after):
             for t in state["tracks"]:
                 t["name"] = AUTO_NAME.sub("", t["name"])
@@ -981,6 +1013,8 @@ def commit_step(b, step):
         out.update(index=spec["index"], name=spec["name"])
     if "owned" in step:
         out["id"] = step["owned"]
+    if "source" in spec:
+        out["sidechain"] = step["after"]["sidechain"]
     if "clip" in step:
         out.update(clip_id=step["clip"], notes=len(spec["notes"]), bar=spec["bar"])
     if spec["kind"] == "parameter":

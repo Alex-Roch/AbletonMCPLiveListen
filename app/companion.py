@@ -48,6 +48,7 @@ import audio_clips
 import measure as measuring
 import samplers
 import handover
+import songmap
 import styling
 import versions
 import live_files
@@ -336,6 +337,20 @@ async def save_remix(session: str, from_start: bool = False) -> dict:
         digest = await live_files.checkpoint(b, before)
         bind(b, session)
         return dict(path=str(b.expected), set_sha=digest, changed=digest != before)
+
+
+@app.tool()
+async def song_map() -> dict:
+    """The saved Set at a glance: sections with layers coming in and out (track indices), usual kick and snare beats and repeats, then each track's probable role, fader, bars and sound, and what ducks what. Read this before planning a remix."""
+    async with lock:
+        b = live()
+        song = b.song()
+        require(song.get("file_path"), "Save the Set in Live first")
+        path = path_for(song)
+        result = songmap.build(path, song["tempo"])
+        if live_files.window(path)[2]:
+            result["unsaved"] = "Newer changes are missing here. Save, then read again"
+        return result
 
 
 @app.tool()
@@ -633,7 +648,7 @@ async def compose_batch(
     bars: int = 2,
     apply: bool = False,
 ) -> dict:
-    """Compose without recording or mix one A/B pair (bar,bars). Dry run holds the plan. Write it by calling with request_id and revision alone. apply=true checks and writes in one call. Put clones first. track is a zero-based pre-batch index, an earlier alias or a unique track name. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes, or [[60,64,67],0,4,80] for a chord. Drums: grid={"36":"x...x...","42":"x.o.X.o."}, step in quarter notes, rows repeat to fill the clip. copy repeats clips from bar..bar+bars-1 at to_bar, times in a row, on tracks (default all) into empty bars. Patch by note IDs. Controls take a name, with index if ambiguous, and raw value or display ("800 Hz"). Volume, pan and sends take raw numbers or text ("-6 dB", "25L"). Set tempo BPM (compose only), solo boolean. Listen after composing. Rollback via ticket in unchanged Set. retire mutes, greys and labels a replaced track or group. Mix needs hear + decision."""
+    """Compose without recording or mix one A/B pair (bar,bars). Dry run holds the plan. Write it by calling with request_id and revision alone. apply=true checks and writes in one call. Put clones first. track is a zero-based pre-batch index, an earlier alias or a unique track name. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes, or [[60,64,67],0,4,80] for a chord. Drums: grid={"36":"x...x...","42":"x.o.X.o."}, step in quarter notes, rows repeat to fill the clip. copy repeats clips from bar..bar+bars-1 at to_bar, times in a row, on tracks (default all) into empty bars. Patch by note IDs. Controls take a name, with index if ambiguous, and raw value or display ("800 Hz"). Volume, pan and sends take raw numbers or text ("-6 dB", "25L"). Set tempo BPM (compose only), solo boolean. Listen after composing. Rollback via ticket in unchanged Set. retire mutes, greys and labels a replaced track or group. A new part takes group, so the group's ducking and effects reach it. effect Compressor takes sidechain (track) and tap: Post FX or a Drum Rack pad name. Mix needs hear + decision."""
     async with lock:
         b = bind(live(), session)
         return await composition.run(

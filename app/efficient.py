@@ -20,7 +20,7 @@ from bridge import check_copy
 reuse_enabled = ContextVar("reuse_enabled", default=False)
 TTL = 120
 CORE = frozenset(
-    "prepare_remix save_remix finish_check remove_retired register_copy remix_status inspect_set style project_recap new_destination clip_notes "
+    "prepare_remix save_remix song_map finish_check remove_retired register_copy remix_status inspect_set style project_recap new_destination clip_notes "
     "listen listen_preview hear compose_batch try_mute try_clip_mute try_velocity_ramp try_edit_notes try_instrument "
     "try_midi try_effect measure device_parameters parameter_scale try_parameter decision rollback".split()
 )

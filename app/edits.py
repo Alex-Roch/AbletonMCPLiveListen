@@ -130,8 +130,8 @@ def prepare(b, spec, span):
         phrase(spec["notes"], span.measure * span.bars)
         spec.update(start=span.start, length=span.measure * span.bars)
     if kind == "instrument":
+        spec["track"] = spec.get("at", len(rows))
         if "voices" in spec:
-            spec["track"] = len(rows)
             return dict(
                 tracks=[r["$id"] for r in rows],
                 files=samplers.plan(
@@ -142,7 +142,6 @@ def prepare(b, spec, span):
             "plugin" in spec or "preset" in spec or spec["instrument"] in INSTRUMENTS,
             "Unsupported stock instrument",
         )
-        spec["track"] = len(rows)
         return dict(tracks=[r["$id"] for r in rows])
     t = at(rows, spec["track"])
     require(t["has_audio_output"] is True, "Choose a track with audio output")
@@ -264,7 +263,7 @@ def apply(b, tx):
                 upstream.op_call(
                     "live_set",
                     "create_audio_track" if kind == "audio" else "create_midi_track",
-                    -1,
+                    spec.get("at", -1),
                 ),
                 dict(
                     type="lom_get",
@@ -280,13 +279,14 @@ def apply(b, tx):
                 "New track could not be verified",
             )
             rows = results[1]["result"]["items"]
+            place = spec.get("at", len(old["tracks"]))
             require(
-                results[1]["result"]["length"] == len(rows)
-                and [r["$id"] for r in rows[:-1]] == old["tracks"]
-                and rows[-1]["$id"] not in old["tracks"],
+                results[1]["result"]["length"] == len(rows) == len(old["tracks"]) + 1
+                and [r["$id"] for r in rows if r is not rows[place]] == old["tracks"]
+                and rows[place]["$id"] not in old["tracks"],
                 "Track list changed",
             )
-            t = rows[-1]
+            t = rows[place]
             tx["owned"] = t["$id"]
             set_value(b, ref(t), spec["name"], "name")
             set_value(b, ref(t) + " mixer_device volume", 0.62)
@@ -305,8 +305,69 @@ def apply(b, tx):
             if "plugin" in spec:
                 return
             tx["owned"] = upstream.insert_devices(ref(t), [[spec["effect"]]])[0][0]
+            if "source" in spec:
+                try:
+                    key_from(b, tx["owned"], spec["source"], spec["tap"])
+                except Exception:
+                    # Nothing else refers to this device yet, so a wrong name
+                    # must not leave it behind.
+                    devices = b.get(ref(t) + " devices", "name")
+                    if devices and devices[-1]["$id"] == tx["owned"]:
+                        call(b, ref(t), "delete_device", len(devices) - 1)
+                    raise
             return
         write_phrase(b, tx, t)
+
+
+def pick(b, device, what, wanted, fits):
+    """Set one routing choice of a device by the name Live shows."""
+    field = f"available_input_routing_{what}s"
+    options = b.get(f"id {device}", field)[field]
+    names = [o["display_name"] for o in options]
+    hits = [i for i, name in enumerate(names) if fits(name)]
+    require(
+        len(hits) == 1,
+        f"{'No' if not hits else 'More than one'} sidechain {what} fits '{wanted}'. "
+        f"Live offers: {', '.join(names)}",
+    )
+    set_value(
+        b,
+        f"id {device}",
+        upstream.ref(f"id {device} {field} {hits[0]}"),
+        f"input_routing_{what}",
+    )
+
+
+def key_from(b, device, source, tap):
+    """Let a new Compressor duck from a track, or from one pad of its Drum Rack."""
+    name = at(b.get("live_set tracks", "name"), source)["name"]
+    pick(b, device, "type", name, lambda shown: shown == name)
+    short = tap.casefold()
+    pick(
+        b,
+        device,
+        "channel",
+        tap,
+        lambda shown: (
+            shown.casefold() == short
+            or shown.casefold().endswith(f"| {short} | post fx")
+        ),
+    )
+    switch = named(b.get(f"id {device} parameters", "name"), "S/C On")
+    set_value(b, ref(b.get(f"id {device} parameters {switch}", "name")), 1.0)
+
+
+def keyed(b, device):
+    kind, channel = (
+        b.get(f"id {device}", f"input_routing_{k}")[f"input_routing_{k}"][
+            "display_name"
+        ]
+        for k in ("type", "channel")
+    )
+    switch = named(b.get(f"id {device} parameters", "name"), "S/C On")
+    on = b.get(f"id {device} parameters {switch}", "value")["value"]
+    require(on == 1, "The sidechain did not switch on")
+    return f"{kind} | {channel}"
 
 
 def write_phrase(b, tx, t):
@@ -369,8 +430,17 @@ def readback(b, tx):
                 "Automation is missing or overridden",
             )
             return dict(device=devices[-1], index=len(devices) - 1, lane=p)
+        if "source" in spec:
+            return dict(
+                device=devices[-1],
+                index=len(devices) - 1,
+                sidechain=keyed(b, tx["owned"]),
+            )
         return dict(device=devices[-1], index=len(devices) - 1)
     if kind == "instrument":
+        if "group" in spec:
+            parent = b.get(ref(t), "group_track")["group_track"] or {}
+            require(parent.get("$id") == spec["group"], "The track missed its group")
         devices = b.get(ref(t) + " devices", "name class_name")
         require(
             len(devices) == 1
@@ -461,22 +531,25 @@ def restore(b, tx):
             elif kind in ("instrument", "audio"):
                 rows = b.get("live_set tracks", "name")
                 require(
-                    [t["$id"] for t in rows] == old["tracks"] + [tx["owned"]],
+                    at(rows, spec["track"])["$id"] == tx["owned"]
+                    and [t["$id"] for t in rows if t["$id"] != tx["owned"]]
+                    == old["tracks"],
                     "Track changed",
                 )
+                mine = rows[spec["track"]]
                 require(
                     not any(
                         s["has_clip"]
-                        for s in b.get(ref(rows[-1]) + " clip_slots", "has_clip")
+                        for s in b.get(ref(mine) + " clip_slots", "has_clip")
                     ),
                     "New Session material found",
                 )
                 if kind == "audio":
                     require(
-                        not b.get(ref(rows[-1]) + " devices", "name")
+                        not b.get(ref(mine) + " devices", "name")
                         and [
                             c["$id"]
-                            for c in b.get(ref(rows[-1]) + " arrangement_clips", "name")
+                            for c in b.get(ref(mine) + " arrangement_clips", "name")
                         ]
                         == tx.get("audio_ids", []),
                         "New material on the audio track. Inspect before removal.",
