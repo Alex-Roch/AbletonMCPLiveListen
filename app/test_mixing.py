@@ -251,3 +251,28 @@ def test_a_wrong_input_never_records(studio, monkeypatch):
     with pytest.raises(ToolError, match="No owned transport"):
         call("mix_report", bar=2, bars=2)
     assert not recorded and len(song.tracks) == 7
+
+
+def test_a_clip_open_on_another_track_survives(studio, monkeypatch):
+    b, song, call, recorded, sounds = studio
+    view = type(song.view)
+    old = view.__setattr__
+    clip = song.tracks[3].arrangement_clips[0]
+
+    def place(self, name, value):
+        old(self, name, value)
+        if name == "detail_clip" and value is not None:  # as Live 12.4 does
+            old(self, "selected_track", song.tracks[3])
+
+    song.view.detail_clip = clip
+    song.view.selected_track = song.tracks[0]
+    monkeypatch.setattr(view, "__setattr__", place)
+    delete = song.delete_track
+
+    def gone(index):
+        delete(index)
+        old(song.view, "detail_clip", None)
+
+    object.__setattr__(song, "delete_track", gone)
+    assert call("mix_report", bar=2, bars=2)["tracks"]
+    assert song.view.detail_clip is clip and song.view.selected_track is song.tracks[0]

@@ -647,8 +647,16 @@ class Bridge:
                 current["$id"], wanted["$id"], extended_tools.batch
             )
             view = self.get("live_set view", VIEW)
-        # Selecting a different track can clear detail_clip. Restore it last.
-        for k in ("selected_scene", "highlighted_clip_slot", "detail_clip"):
+        # Selecting a track can clear detail_clip, and opening a clip selects its
+        # track. A second round settles a clip that was open on another track.
+        for k in (
+            "selected_scene",
+            "highlighted_clip_slot",
+            "detail_clip",
+            "selected_track",
+            "highlighted_clip_slot",
+            "detail_clip",
+        ):
             val = before["view"][k]
             if isinstance(val, dict) and "$id" in val and val != view[k]:
                 self.send_command(
