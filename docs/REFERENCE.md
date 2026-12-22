@@ -36,6 +36,25 @@ Numbers in sections are track indices. Roles come from names, sounds and drum pa
 
 The Live API cannot change the sidechain source of a plug-in. For those, change what the trigger track plays, or use Compressor.
 
+## Replace a pattern in place
+
+**Clear a section.** `{"op":"clear","track":"Kick","bar":17,"bars":16}` moves the clips in those bars to a muted, grey track named `(old) Kick`, at the same positions. Clips crossing the edge stop the plan unless you set `"crossing":"skip"`. Later clears of the same track reuse the old track where it has room. `remove_retired` deletes it with the other retired tracks. Rollback copies the clips back. Live gives them new internal numbers, so edits made before the clear can then no longer be rolled back automatically.
+
+**Place audio hits.** `{"op":"hits","track":"Kick","bar":17,"bars":16,"grid":"x.........x....."}` puts a one-shot on every `x`. The grid works as in `part`, without velocities. Without `clip` or `path` it uses the file the track plays most. `clip` picks another clip of that track, and `path` a WAV, AIFF or FLAC, which is copied into the project first. `length` in beats shortens the sound and `gain` (0 to 1, where 0.4 is 0 dB) sets its level. A hit stops where the next one starts, and never rings past the section. Because the track stays the same, its effects and everything it triggers stay the same too.
+
+## Compare sounds for one part
+
+`compare_sounds(track="Reese", bar=17, bars=2, options=[...])` plays the part on its own instrument (A) and on one to three others (B to D). Each option is a clone of the track with only the instrument swapped, so effects, group, sends and automation of the mixer stay. AMLL records each one alone, matches its loudness to A with the fader, then records it in the full mix. You get up to four seconds of each, with loudness, band balance and low-end width measured alone, plus a note on silent sounds and on basses with almost nothing above the bass range. The Set is restored afterwards.
+
+```json
+{"track":"Reese","bar":17,"bars":2,"options":[
+  {"name":"Drift","controls":[{"name":"LP Freq","display":"400 Hz"}]},
+  {"source":"live","name":"NAME.adg","key":"KEY FROM preset_search"},
+  {"source":"serum","name":"NAME","key":"KEY FROM preset_search"}]}
+```
+
+`compare_sounds(ticket=..., keep="B")` puts that sound in place for the whole song at the matched level and retires the old track. It is one edit with its own rollback. Automation of the old instrument's own controls cannot follow. In a batch, `{"op":"swap","track":"alias","sound":{...}}` does the same for a fresh clone.
+
 ## Finish a remix
 
 Call `save_remix`, then `finish_check`. It compares the last save with the untouched original and returns only what is still open:
@@ -67,7 +86,7 @@ Checked in Live 12.4 on a 20-track copy. See the [listening log](../LISTENING.md
 {"request_id":"answer-01","revision":"REVISION FROM THE DRY RUN"}
 ```
 
-**Drums as a grid.** In `part`, use `grid` in place of `notes` or alongside it. Keys are MIDI notes. `x` is velocity 90, `X` 115, `o` 55 and `.` a rest. Spaces and `|` are ignored. `step` is in quarter notes, 0.25 by default. A short row repeats to fill the clip.
+**Drums as a grid.** In `part`, use `grid` in place of `notes` or alongside it. Keys are MIDI notes. `x` is velocity 90, `X` 115, `o` 55 and `.` a rest. `1` to `9` are nine even levels from 14 to 127. `vary` (0 to 30) moves each velocity by up to that much, always the same way for the same grid. `swing` (0 to 0.5) delays every second step by that share of a step. The three letters are only a shorthand: `notes` rows and `patch` take any velocity from 1 to 127 on any instrument. Spaces and `|` are ignored. `step` is in quarter notes, 0.25 by default. A short row repeats to fill the clip.
 
 ```json
 {"op":"part","track":"Drums","name":"Beat","bar":1,"bars":4,"grid":{"36":"x... x... x... x...","38":".... x... .... x...","42":"x.o."}}
@@ -236,7 +255,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 61-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 29 tools covering copy protection, lasting preferences, the song map, the closing check, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 62-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 30 tools covering copy protection, lasting preferences, the song map, the closing check, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 

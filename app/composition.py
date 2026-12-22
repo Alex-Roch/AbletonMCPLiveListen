@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Annotated, Literal
 
 import anyio
+import audio_clips
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 import edits
@@ -21,6 +22,9 @@ import note_edits
 import track_ops
 import arrange
 import handover
+import placing
+import random
+import sounds
 import units
 from bridge import changes, check_copy, CLIP
 from listening import CheckFailed, Range, compare, digest, require, save
@@ -87,6 +91,7 @@ Alias = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,31}$")]
 # A zero-based index, an alias from this batch or a unique track name.
 Target = Index | Annotated[str, Field(min_length=1, max_length=128)]
 HITS = {"x": 90, "X": 115, "o": 55}
+HITS |= {str(n): round(n * 127 / 9) for n in range(1, 10)}
 
 
 class Operation(BaseModel):
@@ -110,6 +115,8 @@ class Part(Section):
     notes: Annotated[Notes, Field(max_length=256)] = Field(default_factory=list)
     grid: dict[str, str] | None = Field(default=None, min_length=1, max_length=32)
     step: float = Field(default=0.25, ge=1 / 24, le=4)
+    vary: int = Field(default=0, ge=0, le=30)
+    swing: float = Field(default=0, ge=0, le=0.5)
     repeat: int = Field(default=1, ge=1, le=32)
 
 
@@ -181,11 +188,51 @@ class Copy(Section):
     crossing: Literal["refuse", "skip"] = "refuse"
 
 
-Step = Part | Patch | Setting | Retire | Controls | Effect | Clone | Send | Copy
+class Clear(Section):
+    op: Literal["clear"]
+    track: Target
+    crossing: Literal["refuse", "skip"] = "refuse"
 
 
-def grid_notes(grid, step, length):
-    """Expand drum-style step rows. A row shorter than the clip repeats."""
+class Hits(Section):
+    op: Literal["hits"]
+    track: Target
+    grid: str = Field(min_length=1, max_length=1024)
+    step: float = Field(default=0.25, ge=1 / 24, le=4)
+    clip: Index | None = None
+    path: str | None = None
+    gain: float | None = Field(default=None, ge=0, le=1)
+    length: float | None = Field(default=None, gt=0, le=64)
+
+
+class Swap(Operation):
+    op: Literal["swap"]
+    track: Alias
+    sound: sounds.Sound
+
+
+Step = (
+    Part
+    | Patch
+    | Setting
+    | Retire
+    | Controls
+    | Effect
+    | Clone
+    | Send
+    | Copy
+    | Clear
+    | Hits
+    | Swap
+)
+
+
+def grid_notes(grid, step, length, vary=0, swing=0):
+    """Expand drum-style step rows. A row shorter than the clip repeats.
+
+    vary moves each velocity by up to that much. It is fixed by pitch and step,
+    so the same grid always sounds the same. swing delays every second step.
+    """
     notes = []
     for key, text in grid.items():
         require(
@@ -195,17 +242,21 @@ def grid_notes(grid, step, length):
         cells = [c for c in text if c not in " |"]
         require(
             cells and set(cells) <= {*HITS, ".", "-"},
-            "Grid cells are x (90), X (115), o (55) and . for a rest",
+            "Grid cells are 1 (soft) to 9 (hardest), x (90), X (115), o (55) and . for a rest",
         )
         for i in range(int(length / step + 1e-6)):
             hit = HITS.get(cells[i % len(cells)])
             if hit:
+                late = swing * step * (i % 2)
+                if vary:
+                    shift = random.Random(f"{int(key)}:{i}").randint(-vary, vary)
+                    hit = min(127, max(1, hit + shift))
                 notes.append(
                     dict(
                         pitch=int(key),
                         velocity=hit,
-                        start_time=round(i * step, 6),
-                        duration=round(step * 0.95, 6),
+                        start_time=round(i * step + late, 6),
+                        duration=round(step * 0.95 - late, 6),
                     )
                 )
     require(notes, "The grid has no hits")
@@ -295,7 +346,112 @@ def resolve_parameter(b, spec, track=None):
         spec["value"] = units.resolve(b, edits.ref(row), row, spec["display"])
 
 
-def plan_copy(b, song, item, tracks, aliases, intervals):
+def plan_clear(b, song, item, index, tracks, order, intervals, gone, stores, specs):
+    """Move a section's clips to a muted (old) track, reusing one that has room."""
+    span = section(song, item.bar, item.bars)
+    row = tracks[index]
+    require(row["is_foldable"] is not True, "That is a group. Clear its child tracks")
+    require(
+        not any(
+            s["track"] == index and s["kind"] in ("notes", "midi", "copy", "hits")
+            for s in specs
+        ),
+        "Clear a track before writing to it in the same batch",
+    )
+    clips = [
+        c
+        for c in b.get(edits.ref(row) + " arrangement_clips", CLIP)
+        if c["$id"] not in gone.get(index, ())
+    ]
+    found, cut = arrange.inside(clips, span, row["name"], span.measure)
+    require(
+        not cut or item.crossing == "skip",
+        f"{len(cut)} clips cross the section edge: {', '.join(cut[:12])}"
+        '. Change the bars or set crossing="skip" to leave these in place',
+    )
+    require(found, f"{row['name']} has nothing to clear there")
+    gone.setdefault(index, set()).update(c["$id"] for c in found)
+    intervals[index] = [
+        (c["start_time"], c["end_time"]) for c in clips if c not in found
+    ]
+    # Two sections of one track never overlap, so one (old) track holds both.
+    store = stores.get(index)
+    new = False
+    if store is None:
+        store = placing.spot(b, tracks, index, found, stores.values())
+        if store is None:
+            new, store = True, len(order)
+            order.append(store)
+        stores[index] = store
+    return dict(
+        kind="clear",
+        track=index,
+        sources=[
+            dict(id=c["$id"], start=c["start_time"], end=c["end_time"]) for c in found
+        ],
+        store=order.index(store),
+        new=new,
+        name=tracks[store]["name"]
+        if store < len(tracks)
+        else placing.store_name(row["name"]),
+    ), cut
+
+
+def plan_hits(b, song, item, index, tracks, intervals, specs):
+    require(
+        tracks[index]["is_foldable"] is not True
+        and tracks[index]["has_midi_input"] is False,
+        "Choose an audio track. Use part with a grid for MIDI",
+    )
+    require(
+        not any(s.get("field") == "tempo" for s in specs),
+        "Set the tempo in an earlier batch, then place audio hits",
+    )
+    require(item.clip is None or item.path is None, "Give either clip or path")
+    span = section(song, item.bar, item.bars)
+    clips = b.get(edits.ref(tracks[index]) + " arrangement_clips", CLIP)
+    spec = dict(
+        kind="hits",
+        track=index,
+        at=placing.starts(item.grid, item.step, span),
+        end=span.end,
+        **{
+            k: getattr(item, k)
+            for k in ("gain", "length")
+            if getattr(item, k) is not None
+        },
+    )
+    if item.path:
+        spec["file"] = audio_clips.source(item.path)
+        spec["path"] = item.path
+        natural = spec["file"]["seconds"] * song["tempo"] / 60
+        name = Path(item.path).stem
+    else:
+        clip = (
+            placing.usual(b, clips) if item.clip is None else edits.at(clips, item.clip)
+        )
+        spec["model"] = clip["$id"]
+        natural = clip["end_time"] - clip["start_time"]
+        name = clip["name"]
+    natural = min(natural, item.length or natural)
+    held = intervals.setdefault(
+        index, [(c["start_time"], c["end_time"]) for c in clips]
+    )
+    taken = [
+        (at, at + n)
+        for at, n in zip(spec["at"], placing.lengths(spec["at"], natural, span.end))
+    ]
+    for left, right in taken:
+        require(
+            all(end <= left + 1e-6 or start >= right - 1e-6 for start, end in held),
+            f"{tracks[index]['name']} already has a clip around bar "
+            f"{left / span.measure + 1:g}. Clear the section first",
+        )
+    held.extend(taken)
+    return spec, name
+
+
+def plan_copy(b, song, item, tracks, aliases, intervals, gone):
     """One step per track. Every destination must be empty before anything is written."""
     span = section(song, item.bar, item.bars)
     chosen = []
@@ -321,7 +477,11 @@ def plan_copy(b, song, item, tracks, aliases, intervals):
         if row["is_foldable"] is True:
             require(not item.tracks, f"{row['name']} is a group. List its child tracks")
             continue
-        clips = b.get(edits.ref(row) + " arrangement_clips", CLIP)
+        clips = [
+            c
+            for c in b.get(edits.ref(row) + " arrangement_clips", CLIP)
+            if c["$id"] not in gone.get(i, ())
+        ]
         found, crossing = arrange.inside(clips, span, row["name"], span.measure)
         cut.extend(crossing)
         if not found:
@@ -381,6 +541,9 @@ def expand(b, song, operations, mode):
     # Virtual IDs remain fixed while Live inserts each clone after its source.
     order = list(range(len(tracks)))
     cloned = {}
+    swapped = set()
+    gone = {}  # clips each track loses in this batch
+    stores = {}
     for number, item in enumerate(operations, 1):
         try:
             target = getattr(item, "track", None)
@@ -513,7 +676,13 @@ def expand(b, song, operations, mode):
                 measure = section(song, 1, 1).measure
                 notes = [n.model_dump() for n in item.notes]
                 if item.grid:
-                    notes += grid_notes(item.grid, item.step, item.bars * measure)
+                    notes += grid_notes(
+                        item.grid,
+                        item.step,
+                        item.bars * measure,
+                        item.vary,
+                        item.swing,
+                    )
                 require(notes, "Supply notes or a grid")
                 for r in range(item.repeat):
                     bar = item.bar + r * item.bars
@@ -656,7 +825,52 @@ def expand(b, song, operations, mode):
                     out[-1].update(source=order.index(source), tap=item.tap)
                 deferred.append(f"{number}: load {item.effect} and verify")
             elif isinstance(item, Copy):
-                out, cut = plan_copy(b, song, item, tracks, aliases, intervals)
+                out, cut = plan_copy(b, song, item, tracks, aliases, intervals, gone)
+            elif isinstance(item, Clear):
+                require(isinstance(target, int), "Clear tracks the song already has")
+                spec, cut = plan_clear(
+                    b,
+                    song,
+                    item,
+                    index,
+                    tracks,
+                    order,
+                    intervals,
+                    gone,
+                    stores,
+                    specs,
+                )
+                out.append(spec)
+            elif isinstance(item, Hits):
+                require(isinstance(target, int), "Place hits on an existing track")
+                spec, sound = plan_hits(b, song, item, index, tracks, intervals, specs)
+                out.append(spec)
+            elif isinstance(item, Swap):
+                require(
+                    index in cloned
+                    and index not in swapped
+                    and not any(
+                        s["track"] == index and s["kind"] in ("parameter", "effect")
+                        for s in specs
+                    ),
+                    "Swap the sound of a fresh clone from this batch, before its controls",
+                )
+                require(
+                    tracks[cloned[index]]["has_midi_input"]
+                    and tracks[cloned[index]]["is_foldable"] is not True,
+                    "Only a MIDI track has an instrument to swap",
+                )
+                swapped.add(index)
+                sounds.check(item.sound)
+                out.append(
+                    dict(
+                        kind="swap",
+                        track=index,
+                        clone=index,
+                        sound=item.sound.model_dump(exclude_none=True),
+                    )
+                )
+                deferred.append(f"{number}: load {item.sound.name} and verify")
             else:
                 for p in item.parameters:
                     spec = dict(
@@ -675,7 +889,9 @@ def expand(b, song, operations, mode):
                         spec["display"] = p.display
                     else:
                         spec["value"] = p.value
-                    if (
+                    if index in swapped:
+                        deferred.append(f"{number}: check {p.name} on the new sound")
+                    elif (
                         index in cloned
                         or index < len(tracks)
                         and not any(
@@ -752,6 +968,20 @@ def expand(b, song, operations, mode):
                 )
                 if cut:
                     row["left_out"] = cut
+            elif isinstance(item, Clear):
+                row.update(
+                    bars=[item.bar, item.bar + item.bars - 1],
+                    clips=len(spec["sources"]),
+                    moved_to=spec["name"],
+                )
+                if cut:
+                    row["left_out"] = cut
+            elif isinstance(item, Hits):
+                row.update(
+                    bars=[item.bar, item.bar + item.bars - 1],
+                    hits=len(spec["at"]),
+                    sound=sound,
+                )
             elif isinstance(item, Section):
                 row["bars"] = [item.bar, item.bar + item.bars * len(out) - 1]
             summary.append(row)
@@ -874,7 +1104,14 @@ def only_planned(before, after, steps):
                 for c in t["clips"]:
                     if c["$id"] == step["owned"]:
                         c.pop("notes", None)
-        elif kind in ("midi", "copy"):
+        elif kind == "clear":
+            left = {old for old, _ in step["moved"]}
+            x["clips"] = [c for c in x["clips"] if c["$id"] not in left]
+            if step["store"] in pairs:
+                kept = pairs[step["store"]][1]
+                mine = set(step["owned_clips"])
+                kept["clips"] = [c for c in kept["clips"] if c["$id"] not in mine]
+        elif kind in ("midi", "copy", "hits"):
             mine = step.get("owned_clips") or [step["clip"]]
             y["clips"] = [c for c in y["clips"] if c["$id"] not in mine]
             if AUTO_NAME.match(x["name"]):  # the first clip can name the track
@@ -895,23 +1132,54 @@ def restore(b, tx):
         ensure(b, tx, tx["state"])
     check_colors(b, tx)
     track_ops.guard_sessions(b, tx)
+    returned = {}
     for step in reversed(tx["steps"]):
         # Tickets written by earlier versions also carry a scan per step.
         kind, scanned = step["spec"]["kind"], "state" in step
-        if kind not in ("clone", "setting", "copy"):
+        if kind == "swap":
+            continue  # it only ever touches a clone, which goes as a whole
+        if kind == "clear":
+            placing.put_back(b, step, returned)
+            continue
+        if kind not in ("clone", "setting", "copy", "hits"):
             edits.restore(b, step)
             continue
         if scanned:
             ensure(b, tx, step["state"])
         if kind == "clone":
             track_ops.remove(b, step)
-        elif kind == "copy":
+        elif kind in ("copy", "hits"):
             arrange.remove(b, step)
         else:
             write_setting(b, step, True)
         if scanned:
             ensure(b, tx, step["initial"])
-    return edits.verify_inverse(b, tx)
+    if not returned:
+        return edits.verify_inverse(b, tx)
+    return verify_returned(b, tx, returned)
+
+
+def verify_returned(b, tx, returned):
+    """As verify_inverse, for clips that came home under a new ID.
+
+    put_back has compared each one with the clip it replaces. Here it stands in
+    for that clip's own record, so the rest of the Set must match exactly.
+    """
+    records = {c["$id"]: c for s in tx["steps"] if "records" in s for c in s["records"]}
+    view = deepcopy(tx["view"])
+    detail = view.get("detail_clip") or {}
+    for new, old in returned.items():
+        if detail.get("$id") == old:
+            detail["$id"] = new
+    b.standins = {new: records[old] for new, old in returned.items()}
+    try:
+        result = edits.verify_inverse(b, dict(tx, live_view=view))
+    finally:
+        b.standins = {}
+    return dict(
+        result,
+        note="Live renumbered the returned clips, so changes made before this one can no longer be rolled back automatically.",
+    )
 
 
 def resolve(b, tx, choice):
@@ -963,6 +1231,22 @@ def snapshot(b, tx, spec, song):
         row["before"] = track_ops.snapshot(b, spec)
     elif spec["kind"] == "copy":
         row["before"] = arrange.snapshot(b, spec)
+    elif spec["kind"] == "clear":
+        row["before"] = placing.snapshot_clear(b, spec)
+    elif spec["kind"] == "swap":
+        row["before"] = sounds.snapshot(b, spec)
+    elif spec["kind"] == "hits":
+        moved = {
+            old: new
+            for s in tx["steps"]
+            if s["spec"]["kind"] == "clear"
+            for old, new in s["moved"]
+        }
+        if "model" in spec:
+            # A clear earlier in this batch may have moved the clip to copy.
+            spec["model"] = moved.get(spec["model"], spec["model"])
+        track = edits.at(tracks, spec["track"])
+        row["before"] = dict(track=track, clips=arrange.read(b, track["$id"]))
     elif spec["kind"] == "setting":
         row["before"] = list(address(b, spec))
     else:
@@ -989,6 +1273,12 @@ def commit_step(b, step):
         step["after"] = write_setting(b, step)
     elif spec["kind"] == "copy":
         step["after"] = arrange.duplicate(b, step)
+    elif spec["kind"] == "clear":
+        step["after"] = placing.clear(b, step)
+    elif spec["kind"] == "hits":
+        step["after"] = placing.hit(b, step)
+    elif spec["kind"] == "swap":
+        pass  # loaded and read back already, as Live's browser needs waiting for
     else:
         edits.apply(b, step)
         step["after"] = edits.readback(b, step)
@@ -1027,8 +1317,12 @@ def commit_step(b, step):
             display=p.get("$display"),
             automation_state=p["automation_state"],
         )
-    if spec["kind"] == "copy":
+    if spec["kind"] in ("copy", "hits"):
         out["clips"] = len(step["after"])
+    if spec["kind"] == "clear":
+        out.update(clips=len(step["moved"]), moved_to=spec["name"])
+    if spec["kind"] == "swap":
+        out.update(sound=step["after"]["name"], device=step["after"]["device"])
     if spec["kind"] == "notes":
         out.update(
             clip_id=step["owned"], changed_notes=len(spec["changes"]), bar=spec["bar"]
@@ -1219,7 +1513,14 @@ async def run(
             position = f"operation {spec['operation']} ({spec['kind']})"
             step = snapshot(b, tx, spec, s)
             require(b.song()["$id"] == tx["song"], "Set changed")
+            if spec["kind"] == "clear":
+                moving = {s["id"] for s in spec["sources"]}
+                step["records"] = [
+                    c for t in scan["tracks"] for c in t["clips"] if c["$id"] in moving
+                ]
             save(record(f"-before-{i}"), step)
+            if spec["kind"] == "swap":
+                await sounds.load(b, tx, step)
             outputs.append(commit_step(b, step))
             if spec["kind"] == "clone":
                 outputs[-1]["track"] = aliases[spec["alias"]]

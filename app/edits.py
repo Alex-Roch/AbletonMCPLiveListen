@@ -581,8 +581,9 @@ def verify_inverse(b, tx):
         "Check restored state in the copy",
     )
     current = b.state()
-    if current["view"] != tx["view"]:
-        current["view"] = tx["view"]
+    view = tx.get("live_view", tx["view"])
+    if current["view"] != view:
+        current["view"] = view
         b.verify_restore(current)
     require(b.fingerprint() == tx["initial"], "Check restored state in the copy")
     return dict(restored=tx["spec"]["kind"], verified=True)

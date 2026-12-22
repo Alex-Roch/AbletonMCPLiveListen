@@ -49,6 +49,7 @@ import measure as measuring
 import samplers
 import handover
 import songmap
+import sounds
 import styling
 import versions
 import live_files
@@ -648,7 +649,7 @@ async def compose_batch(
     bars: int = 2,
     apply: bool = False,
 ) -> dict:
-    """Compose without recording or mix one A/B pair (bar,bars). Dry run holds the plan. Write it by calling with request_id and revision alone. apply=true checks and writes in one call. Put clones first. track is a zero-based pre-batch index, an earlier alias or a unique track name. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes, or [[60,64,67],0,4,80] for a chord. Drums: grid={"36":"x...x...","42":"x.o.X.o."}, step in quarter notes, rows repeat to fill the clip. copy repeats clips from bar..bar+bars-1 at to_bar, times in a row, on tracks (default all) into empty bars. Patch by note IDs. Controls take a name, with index if ambiguous, and raw value or display ("800 Hz"). Volume, pan and sends take raw numbers or text ("-6 dB", "25L"). Set tempo BPM (compose only), solo boolean. Listen after composing. Rollback via ticket in unchanged Set. retire mutes, greys and labels a replaced track or group. A new part takes group, so the group's ducking and effects reach it. effect Compressor takes sidechain (track) and tap: Post FX or a Drum Rack pad name. Mix needs hear + decision."""
+    """Compose without recording or mix one A/B pair (bar,bars). Dry run holds the plan. Write it by calling with request_id and revision alone. apply=true checks and writes in one call. Put clones first. track is a zero-based pre-batch index, an earlier alias or a unique track name. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes, or [[60,64,67],0,4,80] for a chord. Drums: grid={"36":"x...x...","42":"x.o.X.o."}, step in quarter notes, rows repeat to fill the clip. Cells 1-9 are velocity levels, vary adds small fixed velocity changes, swing delays every second step. copy repeats clips from bar..bar+bars-1 at to_bar, times in a row, on tracks (default all) into empty bars. Patch by note IDs. Controls take a name, with index if ambiguous, and raw value or display ("800 Hz"). Volume, pan and sends take raw numbers or text ("-6 dB", "25L"). Set tempo BPM (compose only), solo boolean. Listen after composing. Rollback via ticket in unchanged Set. retire mutes, greys and labels a replaced track or group. A new part takes group, so the group's ducking and effects reach it. effect Compressor takes sidechain (track) and tap: Post FX or a Drum Rack pad name. clear moves a section of a track to a muted (old) track. hits places audio one-shots on an existing audio track from a grid of x and ., using its usual sound, clip or path. swap gives a clone from this batch another instrument. Mix needs hear + decision."""
     async with lock:
         b = bind(live(), session)
         return await composition.run(
@@ -1769,6 +1770,34 @@ async def listen_preview(
         )
         audio = []
     return [TextContent(text=json.dumps(summary)), *audio]
+
+
+@app.tool(structured_output=False)
+async def compare_sounds(
+    session: str,
+    track: composition.Target | None = None,
+    bar: int = 1,
+    bars: int = 2,
+    options: list[sounds.Option] | None = None,
+    ticket: str | None = None,
+    keep: Literal["A", "B", "C", "D"] | None = None,
+) -> list[TextContent | AudioContent]:
+    """Hear a MIDI track's part (1-4 bars) on its own sound (A) and up to three others (B-D), in the mix at matched loudness. The effects, group and sends stay. Options: stock instrument name with controls, or name and key from preset_search with source live or serum. Restores the Set. Then ticket and keep put one in place and retire the old track. Rollback undoes it."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish pending audition first")
+        if ticket is not None:
+            require(keep and not options, "Give ticket and keep alone")
+            result = await sounds.choose(b, ticket, keep)
+            return [TextContent(text=json.dumps(result))]
+        require(
+            track is not None and options and len(options) <= 3 and keep is None,
+            "Give a track and 1-3 options",
+        )
+        require(1 <= bars <= 4 and bar >= 1, "Compare 1-4 bars")
+        result, blocks = await sounds.compare(b, track, bar, bars, options, preview)
+        audio, _ = delivery(blocks)
+        return [TextContent(text=json.dumps(result)), *audio]
 
 
 async def main(a):

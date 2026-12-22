@@ -1,6 +1,6 @@
 # Improvement plan 2: from working edits to better music
 
-Status: Phases 1 and 2, the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. Phase 0 is answered below. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
+Status: Phases 1, 2 and 3, the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. Phase 0 is answered below. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
 
 It draws on three sources: the agent's notes from a full remix, the owner's listening review, and a read-only comparison of the saved remix with its original. Song, track and sample names are left out.
 
@@ -96,8 +96,9 @@ It reports and never blocks, because each item may be deliberate. The agent fixe
 - A plug-in's trigger cannot be changed by script. It keeps following its own track, even muted, so its ducking keeps the old kick's rhythm.
 - For a kick with another rhythm, add Live's Compressor to the new tracks. It can be keyed from one Drum Rack pad, which leaves out hats and snares.
 - Confirm with a ducker on/off A/B that the level dips on the new kick.
+- Simplest of all for an audio kick: clear the old hits and place the new pattern on the same track (`clear` and `hits`). Every ducker keeps following it.
 
-### Phase 3: Groove and sound
+### Phase 3: Groove and sound (built)
 
 **3.1 More expressive grids.** Accept digits 1 to 9 as velocity levels, keeping `x`, `X` and `o`. Add an optional repeating accent pattern and small, repeatable velocity variation per row. Default output does not change.
 

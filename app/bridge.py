@@ -135,6 +135,7 @@ class Bridge:
     automation_pass = None
     observe_lane = None
     seen = {}
+    standins = {}  # while a rollback is verified, records of clips Live renumbered
 
     def __init__(self, folder=None, expected=None):
         self.folder = folder
@@ -494,7 +495,14 @@ class Bridge:
             for c in t["clips"]
             for n in c.get("notes", [])
         )
-        return stable(state)
+        state = stable(state)
+        if self.standins:
+            for t in state["tracks"]:
+                t["clips"] = [self.standins.get(c["$id"], c) for c in t["clips"]]
+            detail = state["view"].get("detail_clip") or {}
+            if detail.get("$id") in self.standins:
+                detail["$id"] = self.standins[detail["$id"]]["$id"]
+        return state
 
     def notes(self, track, clip, whole=False):
         require(track >= 0 and clip >= 0, "Use nonnegative track and clip indices")

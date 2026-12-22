@@ -212,6 +212,42 @@ def take_id(take):
     return uuid.UUID(Path(take["directory"]).parent.name).hex
 
 
+def delete(b, tokens, matched_only, summary):
+    """Remove owned recordings of these takes that no Set refers to."""
+    targets = {
+        p: receipt
+        for token in tokens | matched_only
+        for p, receipt in candidates(b, token, token not in tokens)
+        if p.exists()
+    }
+    if not targets:
+        return
+    from bridge import check_copy
+
+    project = project_root(b)
+    require((project / "Ableton Project Info").is_dir(), "Unknown project boundary")
+    protected = set(check_project(project, targets))
+    protected.update(references(b))
+    check_copy(b.song(), b.expected)
+    for path, receipt in targets.items():
+        try:
+            require(path not in protected, "Media still referenced")
+            summary["freed_bytes"] += remove_owned(path, receipt)
+        except Exception:
+            summary["skipped"] += 1
+
+
+def discard(b, takes):
+    """Drop recordings whose audio has already been delivered."""
+    summary = dict(freed_bytes=0, skipped=0)
+    if os.getenv("AMLL_KEEP_AUDIO") != "1" and takes:
+        try:
+            delete(b, {take_id(t) for t in takes}, set(), summary)
+        except Exception as exc:
+            summary["deferred"] = f"Old audio kept: {exc or type(exc).__name__}"
+    return summary
+
+
 def rotate(b, *, context=None, ticket=None, choice=None):
     """Keep the newest context and winner. Never fail an already committed edit."""
     summary = dict(freed_bytes=0, skipped=0)
@@ -256,27 +292,7 @@ def rotate(b, *, context=None, ticket=None, choice=None):
                 discard.discard(other_id)
         if getattr(b, "mix_cache", None):
             discard.discard(take_id(b.mix_cache[2]))
-        targets = {
-            p: receipt
-            for token in discard | matched_only
-            for p, receipt in candidates(b, token, token not in discard)
-            if p.exists()
-        }
-        if not targets:
-            return summary
-        from bridge import check_copy
-
-        project = project_root(b)
-        require((project / "Ableton Project Info").is_dir(), "Unknown project boundary")
-        protected = set(check_project(project, targets))
-        protected.update(references(b))
-        check_copy(b.song(), b.expected)
-        for path, receipt in targets.items():
-            try:
-                require(path not in protected, "Media still referenced")
-                summary["freed_bytes"] += remove_owned(path, receipt)
-            except Exception:
-                summary["skipped"] += 1
+        delete(b, discard, matched_only, summary)
     except Exception as exc:
         # The take itself is good. Its superseded audio just stays on disk.
         summary["deferred"] = f"Old audio kept: {exc or type(exc).__name__}"
