@@ -45,13 +45,14 @@ import efficient
 import retention
 import tap
 import audio_clips
+import measure as measuring
 import samplers
 import versions
 import live_files
 from live_files import clean_window
 import expression
 import composition
-from composition import NoteInput, NotePatch
+from composition import NotePatch, Notes
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -166,10 +167,10 @@ app = efficient.CompactServer(
     PROGRAM,
     lifespan=life,
     instructions=(
-        "Start with remix_status(overview=true). Never record, edit or save the original. Reuse verified copies. "
+        "Start with remix_status(overview=true). session defaults to the open verified copy. Never record, edit or save the original. Reuse verified copies. "
         "For remix requests on a saved original, use prepare_remix then recheck remix_status. For an explicit user duplicate use register_copy. For unsaved work use new_destination and Live Save As. "
         "Resume via project_recap. Prefer direct tools and favorites. MIDI rows=[pitch,start_time,duration,velocity]. "
-        "For writing songs use compose_batch with dry_run then revision to build editable Live MIDI, tracks and controls. Listen after each idea. Use mode=mix for grouped A/B. Prefer project sounds, stock devices, Simpler and Drum Rack. Disclose any rendered fallback first. "
+        "For writing songs use compose_batch to build editable Live MIDI, drum grids, copied sections, tracks and controls. Dry run, then send request_id and revision alone, or apply=true. Listen after each idea. Use mode=mix for grouped A/B. Prefer project sounds, stock devices, Simpler and Drum Rack. Disclose any rendered fallback first. "
         "Listen to 8 bars first, then 1–2 for tweaks or 4 for phrases. reuse=true only for exclusive stable work without outside changes. "
         "Use brief parameter pages and repeat reads with since=revision. Hear A/B via hear(session,ticket=...) before decision. Revert ambiguous edits. Report measurements only without audio. Use save_remix before saved targets. Stages open the candidate automatically. Compare, hear and decide. Save only the verified copy."
     ),
@@ -200,6 +201,18 @@ def session_for(current):
         ):
             return token
     return ""
+
+
+async def open_session():
+    """Only finds the ID. Every tool still binds and checks that copy itself."""
+    async with lock:
+        song = live().song()
+        token = session_for(path_for(song)) if song.get("file_path") else ""
+    require(token, "The open Set is not a registered copy. Start with remix_status.")
+    return token
+
+
+app.open_session = open_session
 
 
 def ready_source(b, src):
@@ -546,15 +559,16 @@ async def listen(
 async def compose_batch(
     session: str,
     request_id: str,
-    operations: list[composition.Step],
-    intent: str,
+    operations: list[composition.Step] | None = None,
+    intent: str = "",
     dry_run: bool = True,
     revision: str | None = None,
     mode: Literal["compose", "mix"] = "compose",
     bar: int = 1,
     bars: int = 2,
+    apply: bool = False,
 ) -> dict:
-    """Compose without recording or mix one A/B pair (bar,bars). Dry run then resend same plan and request_id with dry_run=false and revision. Put clones first. Use original zero-based track indices or earlier aliases. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes. Patch by note IDs. Controls and sends use exact names, indices and raw values. Set tempo BPM (compose only), volume 0..1, pan -1..1, solo boolean. Listen after composing. Rollback via ticket in unchanged Set. Mix needs hear + decision."""
+    """Compose without recording or mix one A/B pair (bar,bars). Dry run holds the plan. Write it by calling with request_id and revision alone. apply=true checks and writes in one call. Put clones first. track is a zero-based pre-batch index, an earlier alias or a unique track name. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes, or [[60,64,67],0,4,80] for a chord. Drums: grid={"36":"x...x...","42":"x.o.X.o."}, step in quarter notes, rows repeat to fill the clip. copy repeats clips from bar..bar+bars-1 at to_bar, times in a row, on tracks (default all) into empty bars. Patch by note IDs. Controls take a name, with index if ambiguous, and raw value or display ("800 Hz"). Volume, pan and sends take raw numbers or text ("-6 dB", "25L"). Set tempo BPM (compose only), solo boolean. Listen after composing. Rollback via ticket in unchanged Set. Mix needs hear + decision."""
     async with lock:
         b = bind(live(), session)
         return await composition.run(
@@ -568,6 +582,7 @@ async def compose_batch(
             bars,
             dry_run,
             pending(b),
+            apply,
         )
 
 
@@ -685,7 +700,7 @@ async def try_simpler(
     session: str,
     name: str,
     voice: samplers.Voice,
-    notes: list[NoteInput],
+    notes: Notes,
     bar: int,
     bars: int,
     intent: str,
@@ -709,7 +724,7 @@ async def try_drum_rack(
     session: str,
     name: str,
     pads: list[samplers.Pad],
-    notes: list[NoteInput],
+    notes: Notes,
     bar: int,
     bars: int,
     intent: str,
@@ -846,7 +861,7 @@ async def try_instrument(
     session: str,
     instrument: str,
     name: str,
-    notes: list[NoteInput],
+    notes: Notes,
     bar: int,
     bars: int,
     intent: str,
@@ -869,7 +884,7 @@ async def try_midi(
     session: str,
     track: int,
     name: str,
-    notes: list[NoteInput],
+    notes: Notes,
     bar: int,
     bars: int,
     intent: str,
@@ -1002,7 +1017,7 @@ async def try_preset(
     source: str,
     name: str,
     key: str,
-    notes: list[NoteInput],
+    notes: Notes,
     bar: int,
     bars: int,
     intent: str,
@@ -1077,7 +1092,7 @@ async def try_plugin(
     bars: int,
     intent: str,
     track: int | None = None,
-    notes: list[NoteInput] | None = None,
+    notes: Notes | None = None,
     clip_name: str = "Answer",
     configure: bool = False,
 ) -> dict:
@@ -1413,6 +1428,32 @@ def pending(b):
     )
 
 
+def latest_change(b):
+    """The newest edit still in place. Restoring it checks the Set as usual."""
+    waiting = pending(b)
+    if waiting:
+        require(len(waiting) == 1, f"Several pending tickets. Choose one: {waiting}")
+        return waiting[0]
+
+    def reversed_already(token):
+        if (b.folder / (token + "-rollback.json")).exists():
+            return True
+        decided = b.folder / (token + "-decision.json")
+        return decided.exists() and json.loads(decided.read_text(encoding="utf8"))[
+            "decision"
+        ] in ("revert", "refine")
+
+    edits_made = [
+        p
+        for p in b.folder.glob("*.json")
+        if len(p.stem) == 32 and set(p.stem) <= set("0123456789abcdef")
+    ]
+    for p in sorted(edits_made, key=lambda p: p.stat().st_mtime_ns, reverse=True):
+        if not reversed_already(p.stem):
+            return p.stem
+    require(False, "No change left to roll back")
+
+
 def release(b, ticket, choice, result):
     if result.get("complete") is not False and not pending(b):
         result["cleanup"] = retention.rotate(b, ticket=ticket, choice=choice)
@@ -1436,10 +1477,12 @@ async def decision(
 
 
 @app.tool()
-async def rollback(session: str, ticket: str) -> dict:
-    """Revert a pending audition or a verified prior edit in the same open Set. Refuses conflicts."""
+async def rollback(session: str, ticket: str | None = None) -> dict:
+    """Revert a pending audition or a verified prior edit in the same open Set. Omit ticket for the latest change. Refuses conflicts."""
     async with lock:
         b = bind(live(), session)
+        if ticket is None:
+            ticket = latest_change(b)
         if versions.file(b, ticket, "stage").exists():
             return await finish_stage(
                 b, session, ticket, "revert", "Earlier version retained.", "unrated"
@@ -1460,7 +1503,11 @@ async def rollback(session: str, ticket: str) -> dict:
             return release(b, ticket, "revert", result)
         require(not pending(b), "Finish pending audition first")
         token = uuid.UUID(ticket).hex
-        tx = json.loads((b.folder / (token + ".json")).read_text())
+        require(
+            (b.folder / (token + ".json")).is_file(),
+            "No completed edit has this ticket. A failed batch reports its own recovery.",
+        )
+        tx = json.loads((b.folder / (token + ".json")).read_text(encoding="utf8"))
         if "spec" in tx:
             record = b.folder / (token + "-rollback.json")
             require(not record.exists(), "Already restored")
@@ -1567,6 +1614,37 @@ async def hear(
                 ),
             )
         return audio
+
+
+@app.tool()
+async def measure(
+    session: str,
+    take: str | None = None,
+    ticket: str | None = None,
+    reference: str | None = None,
+) -> dict:
+    """Loudness, true peak, dynamics, band balance and stereo of a recorded take, or of A and the change to B for a ticket. No playback. reference is an absolute local WAV/AIFF/FLAC to compare a take with, including EQ Eight suggestions. Numbers support listening, they do not replace it."""
+    require((take is None) != (ticket is None), "Give either take or ticket")
+    require(ticket is None or reference is None, "Compare a single take to a reference")
+    async with lock:
+        root = RUNS / uuid.UUID(session).hex / "evidence"
+        if ticket is not None:
+            a, after = [
+                await asyncio.to_thread(measuring.describe, p)
+                for p in measuring.pair(root, ticket)
+            ]
+            return dict(
+                a=a,
+                b_minus_a=measuring.difference(a, after),
+                b_observations=after["observations"],
+            )
+        path = measuring.folder(root, take)
+        result = await asyncio.to_thread(measuring.describe, path)
+        if reference is not None:
+            result["reference"] = await asyncio.to_thread(
+                measuring.against, path, reference
+            )
+        return result
 
 
 @app.tool(structured_output=False)

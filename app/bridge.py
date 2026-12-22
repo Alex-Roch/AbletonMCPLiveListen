@@ -303,6 +303,25 @@ class Bridge:
         self, target=None, *, expected_view=None, configuring=None, include_full=False
     ):
         """Hash visible state. Opaque plug-in state still needs an exclusive pass."""
+        # The cache key must include the mute. The independent guard omits
+        # just that target, so it can detect other changes during the trial.
+        state = self.scan(expected_view=expected_view, configuring=configuring)
+        full = digest(state) if include_full else None
+        if target:
+            for t in state["tracks"]:
+                for c in t["clips"]:
+                    if target == (c["$id"], None):
+                        c.pop("muted", None)
+                    if target[0] != c["$id"] or target[1] is None:
+                        continue
+                    for n in c.get("notes", []):
+                        if target[1] == n.get("note_id"):
+                            n.pop("mute", None)
+        stamp = digest(state)
+        return (stamp, full) if include_full else stamp
+
+    def scan(self, *, expected_view=None, configuring=None):
+        """The visible state behind a fingerprint, for comparing two moments."""
         state = self.inspect()
         if expected_view is not None:
             state["view"] = expected_view
@@ -362,22 +381,7 @@ class Bridge:
             for c in t["clips"]
             for n in c.get("notes", [])
         )
-        # The cache key must include the mute. The independent guard omits
-        # just that target, so it can detect other changes during the trial.
-        state = stable(state)
-        full = digest(state) if include_full else None
-        if target:
-            for t in state["tracks"]:
-                for c in t["clips"]:
-                    if target == (c["$id"], None):
-                        c.pop("muted", None)
-                    if target[0] != c["$id"] or target[1] is None:
-                        continue
-                    for n in c.get("notes", []):
-                        if target[1] == n.get("note_id"):
-                            n.pop("mute", None)
-        stamp = digest(state)
-        return (stamp, full) if include_full else stamp
+        return stable(state)
 
     def notes(self, track, clip, whole=False):
         require(track >= 0 and clip >= 0, "Use nonnegative track and clip indices")

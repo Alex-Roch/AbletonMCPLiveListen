@@ -2,6 +2,8 @@
 
 Written 2026-12-22, before any code change. Baseline is commit `b3642d6`.
 
+**Status, 2026-12-22.** The parts that can be checked without Live are built. **Nothing has been run in Ableton yet.** Results are in [section 6](#6-results).
+
 **Goal.** An agent given "remix this song" or "improve this mixdown" should find the Live tools easier than writing Python, spend fewer tokens on them, and wait less. The person at the computer should be able to install it, follow it and undo it without reading a manual.
 
 **Where the numbers come from.** I ran the pinned upstream simulator in a Linux container (303 tests passed, 17 skipped). Token counts use `o200k_base`, as in `LISTENING.md`. Timings marked *Live* come from your existing log. I could not reach your Windows machine from this session, so **nothing here has been tested in Ableton yet**. Items that need that are marked.
@@ -90,6 +92,37 @@ These expand to ordinary editable MIDI and go through the existing validation.
 1. Whether batch readbacks settle as fast without the scans between steps. Those scans may be hiding a timing dependency.
 2. Length and position of copied clips, looped and unlooped, warped and unwarped. Upstream's notes record several special cases in 12.4.
 3. Display values on third-party plug-ins. Upstream tested stock devices only.
+
+## 6. Results
+
+Measured on the simulator with the same 24-track benchmark as section 1: 4 instrument parts with 8 clips and 512 notes, plus 8 mixer settings.
+
+| | Before | After |
+|---|---|---|
+| Input tokens, dry run and apply | 6,836 | 3,460 |
+| Live requests, apply | 850 | 342 (−60%) |
+| Live requests, rollback | 633 | 237 (−63%) |
+| Full Set scans, apply | 34 | 2 |
+| Four bars of kick, snare and hats, whole call | 1,069 tokens | 74 tokens |
+| Copy a 16-bar section twice on every track | not possible | 60 tokens |
+| Tool list, `full` | 11,915 tokens, 56 tools | 11,236 tokens, 57 tools |
+| Tool list, `core` | 5,304 tokens, 24 tools | 5,229 tokens, 25 tools |
+
+- **Input tokens missed the target slightly**: 50.6% of the original, against a target of under half. `apply=true` skips the separate dry run and costs about the same as the dry run alone.
+- **Tool list savings are smaller than planned.** The slimmer schemas worked, but the new options use most of what they freed.
+- Simulator requests are a fair guide to Live requests. Simulator seconds are not a guide to Live seconds.
+
+| Item | State |
+|---|---|
+| 1.1–1.6 Composing and arranging | Built, simulator only |
+| 2.1 `measure` | Built, tested on generated signals |
+| 2.2 `mix_report` | Not built. Needs Live |
+| 3.1, 3.2 Schemas and optional `session` | Built |
+| 3.3 Default profile | Unchanged. Your decision |
+| 4.1 README and reference | Done |
+| 4.2 Claude Code and Claude Desktop setup | Not built. Needs Windows |
+| 4.3 `rollback` without a ticket | Built, simulator only |
+| 4.4 Empty, unsaved Set | Not built. Needs Live |
 
 ## Sources
 

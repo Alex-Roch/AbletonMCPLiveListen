@@ -1,0 +1,302 @@
+# ruff: noqa: F401, F811
+"""Held plans, section copies, shorthand notes, names, display values and measuring."""
+
+import asyncio
+import json
+import uuid
+
+import numpy as np
+import pytest
+import soundfile as sf
+from mcp.server.mcpserver.exceptions import ToolError
+from MCP_Server import fake_live
+
+import companion as api
+import composition
+import efficient
+import units
+from bridge import Bridge
+from test_composition import MORE, PART, session
+
+
+@pytest.fixture(autouse=True)
+def enabled(monkeypatch):
+    # The upstream fake omits is_enabled on mixer and device parameters.
+    monkeypatch.setattr(fake_live.FakeParam, "is_enabled", True, raising=False)
+
+
+def clips(b, track):
+    return b.get(
+        f"live_set tracks {track} arrangement_clips", "name start_time end_time"
+    )
+
+
+def spans(b, track):
+    return [(c["start_time"], c["end_time"]) for c in clips(b, track)]
+
+
+def write(call, ops, name="w"):
+    result = call(operations=ops, request_id=name, apply=True)
+    assert result["verified"], result
+    return result
+
+
+def test_apply_from_held_plan(session):
+    b, _, call = session
+    plan = call()
+    with pytest.raises(ToolError, match="Stale"):
+        call(operations=None, revision="0" * 64)
+    result = call(operations=None, intent="", revision=plan["revision"])
+    assert result["verified"] and len(clips(b, result["aliases"]["lead"])) == 3
+    assert call(operations=None, revision=plan["revision"])["replayed"]
+    with pytest.raises(ToolError, match="Resend operations"):
+        call(operations=None, request_id="unknown", revision="x")
+
+
+def test_held_plan_goes_stale(session):
+    b, sim, call = session
+    plan = call()
+    sim.song.tracks[0].name = "Other musician"
+    with pytest.raises(ToolError, match="Stale"):
+        call(operations=None, revision=plan["revision"])
+    assert not list(b.folder.iterdir())
+
+
+def test_apply_in_one_call_still_checks_first(session):
+    b, _, call = session
+    stamp = b.fingerprint()
+    with pytest.raises(ToolError, match="Operation 2"):
+        call(operations=[PART, dict(MORE, bar=2)], apply=True)
+    assert b.fingerprint() == stamp and not list(b.folder.iterdir())
+    result = call(apply=True)
+    assert result["verified"]
+    assert call("rollback")["verified"] and b.fingerprint() == stamp
+    with pytest.raises(ToolError, match="No change left"):
+        call("rollback")
+
+
+def test_batch_scans_do_not_grow_with_steps(session, monkeypatch):
+    b, _, call = session
+    scans = []
+    scan = Bridge.scan
+    monkeypatch.setattr(
+        Bridge, "scan", lambda self, **kw: scans.append(1) or scan(self, **kw)
+    )
+    counts = []
+    for n, repeat in enumerate((1, 12)):
+        scans.clear()
+        write(call, [dict(PART, bars=1, notes=[[60, 0, 1, 80]], repeat=repeat)], str(n))
+        counts.append(len(scans))
+    assert counts[0] == counts[1] <= 3
+
+
+def test_foreign_change_during_batch_is_not_absorbed(session, monkeypatch):
+    b, sim, call = session
+    commit = composition.commit_step
+
+    def meddled(b, step):
+        out = commit(b, step)
+        sim.song.tracks[1].mixer_device.volume.value = 0.11
+        return out
+
+    monkeypatch.setattr(composition, "commit_step", meddled)
+    result = call(apply=True)
+    assert not result["verified"] and "uncertain" in result["recovery"]
+    assert sim.song.tracks[1].mixer_device.volume.value == 0.11
+
+
+def test_chords_and_grid(session):
+    b, _, call = session
+    ops = [
+        dict(PART, notes=[[[57, 60, 64], 0, 4, 80], [72, 4, 1, 90]]),
+        dict(
+            op="part",
+            track="lead",
+            name="Beat",
+            bar=5,
+            bars=2,
+            grid={"36": "x... o... X... ....", "42": "x."},
+        ),
+    ]
+    r = write(call, ops)
+    track = r["aliases"]["lead"]
+    assert sorted(n["pitch"] for n in b.notes(track, 0)["notes"]) == [57, 60, 64, 72]
+    beat = b.notes(track, 1)["notes"]
+    kicks = [(n["start_time"], n["velocity"]) for n in beat if n["pitch"] == 36]
+    assert sorted(kicks) == [(0, 90), (1, 55), (2, 115), (4, 90), (5, 55), (6, 115)]
+    assert sum(n["pitch"] == 42 for n in beat) == 16
+
+
+@pytest.mark.parametrize(
+    "grid", [{"kick": "x"}, {"128": "x"}, {"36": "x?"}, {"36": "...."}]
+)
+def test_bad_grid(session, grid):
+    _, _, call = session
+    with pytest.raises(ToolError, match="[Gg]rid"):
+        call(operations=[dict(PART, notes=[], grid=grid)])
+
+
+def test_copy_section_round_trip(session):
+    b, sim, call = session
+    lead = write(call, [PART, dict(MORE, repeat=1)], "a")["aliases"]["lead"]
+    audio = fake_live._new_audio_clip("/tmp/loop.wav")
+    for k, v in dict(is_arrangement_clip=True, start_time=0.0, end_time=8.0).items():
+        object.__setattr__(audio, k, v)
+    sim.song.tracks[2].arrangement_clips.append(audio)
+    stamp = b.fingerprint()
+    op = dict(op="copy", bar=1, bars=4, to_bar=5, times=2)
+    plan = call(operations=[op], request_id="c")
+    assert plan["plan"][0]["clips"] == 6 and plan["plan"][0]["bars"] == [5, 12]
+    r = call(operations=None, request_id="c", revision=plan["revision"])
+    assert r["verified"], r
+    assert spans(b, lead) == [(0, 8), (8, 12), (16, 24), (24, 28), (32, 40), (40, 44)]
+    assert spans(b, 2) == [(0, 8), (16, 24), (32, 40)]
+    first, copied = (b.notes(lead, i)["notes"] for i in (0, 2))
+    assert [(n["pitch"], n["start_time"]) for n in first] == [
+        (n["pitch"], n["start_time"]) for n in copied
+    ]
+    assert call("rollback", ticket=r["ticket"])["verified"] and b.fingerprint() == stamp
+
+
+def test_copy_refusals(session):
+    b, _, call = session
+    write(call, [PART, dict(MORE, repeat=1)], "a")
+    stamp = b.fingerprint()
+    for op, message in [
+        (dict(bar=2, bars=2, to_bar=9), "crosses the section edge"),
+        (dict(bar=1, bars=2, to_bar=3), "already has a clip"),
+        (dict(bar=1, bars=2, to_bar=2), "already has a clip"),
+        (dict(bar=20, bars=2, to_bar=30), "No clips"),
+        (dict(bar=1, bars=2, to_bar=9, tracks=["Nope"]), "No track named"),
+    ]:
+        with pytest.raises(ToolError, match=message):
+            call(operations=[dict(op, op="copy")], request_id="b")
+    assert b.fingerprint() == stamp
+
+
+def test_failed_copy_leaves_nothing(session, monkeypatch):
+    b, _, call = session
+    write(call, [PART], "a")
+    stamp = b.fingerprint()
+    monkeypatch.setattr(composition.arrange, "shape", lambda clip: clip["$id"])
+    r = call(
+        operations=[dict(op="copy", bar=1, bars=2, to_bar=5)],
+        request_id="b",
+        apply=True,
+    )
+    assert not r["verified"] and "Verified restored" in r["recovery"]
+    assert b.fingerprint() == stamp
+
+
+def test_changed_copy_blocks_rollback(session):
+    b, sim, call = session
+    lead = write(call, [PART], "a")["aliases"]["lead"]
+    r = write(call, [dict(op="copy", bar=1, bars=2, to_bar=5)], "b")
+    sim.song.tracks[lead].arrangement_clips[1].name = "Human"
+    with pytest.raises(ToolError, match="changed"):
+        call("rollback", ticket=r["ticket"])
+    assert len(clips(b, lead)) == 2
+
+
+def test_names_and_display_values(session):
+    b, sim, call = session
+    name = sim.song.tracks[1].name
+    stamp = b.fingerprint()
+    r = write(
+        call,
+        [
+            dict(op="set", track=name.upper(), field="volume", value="-6 dB"),
+            dict(op="set", track=name, field="name", value="Bass two"),
+        ],
+    )
+    fader = sim.song.tracks[1].mixer_device.volume
+    assert fader.str_for_value(fader.value) == "-6.0 dB"
+    assert call("rollback", ticket=r["ticket"])["verified"] and b.fingerprint() == stamp
+    with pytest.raises(ToolError, match="Closest"):
+        call(operations=[dict(op="set", track=name + "x", field="pan", value=0.1)])
+    with pytest.raises(ToolError, match="takes raw|out of range"):
+        call(operations=[dict(op="set", track=name, field="volume", value="40 dB")])
+
+
+def test_display_search_reads_only():
+    sent = []
+
+    def reply(kind, params):
+        sent.extend(c["params"]["method"] for c in params["commands"])
+
+        def text(v):
+            hz = 20 * 1000**v
+            return f"{hz / 1000:.2f} kHz" if hz >= 1000 else f"{hz:.0f} Hz"
+
+        return dict(
+            results=[
+                dict(status="success", result=dict(result=text(c["params"]["args"][0])))
+                for c in params["commands"]
+            ]
+        )
+
+    b = type("B", (), {"client": type("C", (), {"send_command": staticmethod(reply)})})
+    info = dict(name="Frequency", min=0, max=1, is_quantized=False)
+    raw = units.resolve(b, "id 1", info, "800 Hz")
+    assert abs(20 * 1000**raw - 800) < 1
+    assert abs(20 * 1000 ** units.resolve(b, "id 1", info, "2.5 kHz") - 2500) < 10
+    for bad in ("-6 dB", "800", "loud", "30 kHz"):
+        with pytest.raises(RuntimeError, match="shows"):
+            units.resolve(b, "id 1", info, bad)
+    assert set(sent) == {"str_for_value"}
+
+
+def test_session_defaults_to_open_copy(monkeypatch):
+    seen = []
+
+    async def token():
+        return "a" * 32
+
+    async def pages(folder, *args):
+        return {}
+
+    monkeypatch.setattr(api.app, "open_session", token)
+    monkeypatch.setattr(api, "live", lambda: type("B", (), {"folder": None})())
+    monkeypatch.setattr(api, "bind", lambda b, session: seen.append(session) or b)
+    monkeypatch.setattr(efficient, "recap", lambda *a: {})
+    asyncio.run(api.app.call_tool("project_recap", {}))
+    asyncio.run(api.app.call_tool("project_recap", {"session": "b" * 32}))
+    assert seen == ["a" * 32, "b" * 32]
+    tools = {t.name: t.input_schema for t in asyncio.run(api.app.list_tools())}
+    assert "session" not in tools["project_recap"].get("required", [])
+    assert "session" not in tools["try_midi"]["required"]
+
+
+def test_measure(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "RUNS", tmp_path)
+    token, ticket = uuid.uuid4().hex, uuid.uuid4().hex
+    root = tmp_path / token / "evidence"
+    t = np.arange(48000 * 4) / 48000
+    record = dict(ticket=ticket)
+    takes = []
+    for k, gain in (("a", 0.1), ("b", 0.2)):
+        takes.append(uuid.uuid4().hex)
+        folder = root / takes[-1] / "audio"
+        folder.mkdir(parents=True)
+        (folder / "quality.json").write_text("{}")
+        tone = gain * np.sin(2 * np.pi * 997 * t)
+        sf.write(folder / "range.wav", np.column_stack([tone, tone]), 48000, "FLOAT")
+        record[k] = dict(directory=str(folder))
+    (root / (ticket + "-pair.json")).write_text(json.dumps(record))
+
+    def call(**kw):
+        return json.loads(
+            asyncio.run(api.app.call_tool("measure", dict(session=token, **kw)))
+            .content[0]
+            .text
+        )
+
+    one = call(take=takes[0])
+    # BS.1770: a stereo 997 Hz sine at -20 dBFS peak reads -20 LUFS.
+    assert abs(one["integrated_lufs"] + 20) < 0.2
+    assert max(one["band_energy_percent"], key=one["band_energy_percent"].get) == "mid"
+    assert abs(call(ticket=ticket)["b_minus_a"]["integrated_lufs"] - 6.02) < 0.05
+    louder = str(root / takes[1] / "audio" / "range.wav")
+    assert call(take=takes[0], reference=louder)["reference"]["observations"]
+    with pytest.raises(ToolError):
+        call()

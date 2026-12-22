@@ -20,38 +20,73 @@ TTL = 120
 CORE = frozenset(
     "prepare_remix save_remix register_copy remix_status inspect_set project_recap new_destination clip_notes "
     "listen listen_preview hear compose_batch try_mute try_clip_mute try_velocity_ramp try_edit_notes try_instrument "
-    "try_midi try_effect device_parameters parameter_scale try_parameter decision rollback".split()
+    "try_midi try_effect measure device_parameters parameter_scale try_parameter decision rollback".split()
 )
 
 
 def input_schema(value):
-    """Drop generated display titles without touching field names or validation."""
+    """Drop titles, null branches and closed-object flags from the advertised schema.
+
+    Field names stay. The server still validates against the full model.
+    """
     if isinstance(value, list):
         return [input_schema(v) for v in value]
     if not isinstance(value, dict):
         return value
-    return {
-        k: {name: input_schema(v) for name, v in child.items()}
-        if k in ("properties", "$defs")
-        else input_schema(child)
-        for k, child in value.items()
-        if k != "title"
-    }
+    out = {}
+    for k, child in value.items():
+        if (
+            k == "title"
+            or (k == "default" and child is None)
+            or (k == "additionalProperties" and child is False)
+        ):
+            continue
+        if k in ("properties", "$defs"):
+            out[k] = {name: input_schema(v) for name, v in child.items()}
+        elif k == "anyOf":
+            rest = [input_schema(v) for v in child if v != {"type": "null"}]
+            if len(rest) == 1:
+                out.update(rest[0])
+            else:
+                out[k] = rest
+        else:
+            out[k] = input_schema(child)
+    return out
+
+
+def optional_session(schema):
+    """The open verified copy is the default, so callers may leave session out."""
+    if "session" in schema.get("properties", {}) and "session" in schema.get(
+        "required", []
+    ):
+        required = [name for name in schema["required"] if name != "session"]
+        schema = {k: v for k, v in schema.items() if k != "required"}
+        if required:
+            schema["required"] = required
+    return schema
 
 
 class CompactServer(MCPServer):
     """Trim the public companion's discovery and text, leaving the Live client alone."""
+
+    open_session = None  # async callable returning the open verified copy's ID
 
     async def list_tools(self):
         tools = await super().list_tools()
         if os.getenv("AMLL_PROFILE") == "core":
             tools = [tool for tool in tools if tool.name in CORE]
         return [
-            t.model_copy(update={"input_schema": input_schema(t.input_schema)})
+            t.model_copy(
+                update={"input_schema": optional_session(input_schema(t.input_schema))}
+            )
             for t in tools
         ]
 
     async def call_tool(self, name, arguments, context=None):
+        if self.open_session and (arguments or {}).get("session") is None:
+            tool = self._tool_manager.get_tool(name)
+            if tool and "session" in tool.parameters.get("required", []):
+                arguments = dict(arguments or {}, session=await self.open_session())
         result = await super().call_tool(name, arguments, context)
         if not getattr(result, "is_error", False):
             for part in getattr(result, "content", []):

@@ -153,17 +153,52 @@ def prepare(b, spec, span):
     info = parameters(b, spec["track"], spec["device"])
     p = at(info["parameters"], spec["parameter"])
     v = spec["value"]
+    usable(p, v, spec["name"])
     require(
-        p["is_enabled"] is True
-        and p["automation_state"] == 0
-        and p["name"] == spec["name"]
-        and math.isfinite(v)
-        and p["min"] <= v <= p["max"]
-        and abs(p["value"] - v) > 1e-6
-        and (not p["is_quantized"] or int(v) == v),
-        "Check parameter name, availability, automation and raw range",
+        spec.get("batched") or abs(p["value"] - v) > 1e-6,
+        f"{p['name']} is already {p.get('$display') or v}",
     )
     return dict(track=t, device=info["device"], parameter=p)
+
+
+def usable(p, v, name):
+    """Say which check a control failed, with what would have worked."""
+    require(
+        p["name"] == name,
+        f"Index {p.get('index')} is '{p['name']}', not '{name}'. Read device_parameters again",
+    )
+    require(p["is_enabled"] is True, f"{name} is disabled in the device's current mode")
+    require(
+        p["automation_state"] == 0,
+        f"{name} is automated. Use automation_targets instead of a static value",
+    )
+    require(
+        math.isfinite(v) and p["min"] <= v <= p["max"],
+        f"{name} takes raw {p['min']:g} to {p['max']:g}, got {v:g}",
+    )
+    require(
+        not p.get("is_quantized") or int(v) == v,
+        f"{name} is stepped. Use a whole number",
+    )
+
+
+def named(rows, name, label="control"):
+    """One row by exact name, ignoring case, or an error listing near matches."""
+    hits = [i for i, r in enumerate(rows) if r["name"].casefold() == name.casefold()]
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        require(False, f"{label} '{name}' is ambiguous. Use an index: {hits}")
+    import difflib
+
+    names = [r["name"] for r in rows]
+    folded = {n.casefold(): n for n in names}
+    close = [
+        folded[n] for n in difflib.get_close_matches(name.casefold(), folded, 5, 0.4)
+    ]
+    require(
+        False, f"No {label} named '{name}'. Closest: {', '.join(close or names[:8])}"
+    )
 
 
 def set_value(b, path, value, prop="value"):
@@ -373,8 +408,14 @@ def restore(b, tx):
     kind = spec["kind"]
     if "state" in tx:
         require(
-            b.fingerprint(expected_view=tx["view"]) == tx["state"]
-            and readback(b, tx) == tx["after"],
+            b.fingerprint(expected_view=tx["view"]) == tx["state"],
+            "Changed since audition. Inspect before rollback.",
+        )
+    if "after" in tx:
+        # Batch steps carry no scan of their own. The batch checks the whole
+        # Set first and last, and each inverse checks its own object here.
+        require(
+            readback(b, tx) == tx["after"],
             "Changed since audition. Inspect before rollback.",
         )
     if kind == "notes":
