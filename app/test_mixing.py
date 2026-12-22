@@ -72,7 +72,7 @@ def studio(session, tmp_path, monkeypatch):
             file_path=str(file or tmp_path / "x.wav"),
         )
 
-    kick = add("Kick")
+    add("Kick")
     group = add("Low", folder=True)
     group.devices.append(
         fake_live.FakeDevice("Ducker", "Ducker", [fake_live.FakeParam("Device On", 1)])

@@ -24,7 +24,7 @@ If status returns style, those are the owner's lasting preferences. Apply each o
 
 - session defaults to the open verified copy. track accepts a unique name. Volume, pan and sends accept "-6 dB" or "25L", and controls accept display="800 Hz" with a name.
 - To arrange, use copy: bar, bars, to_bar, times and optional tracks. It needs empty destination bars. Then vary the copies with patch or mute. Check the joins by ear.
-- For a mixdown, listen first, then measure(take=...) for loudness, peaks, band balance and stereo before the next listen releases it. Pass reference for a local reference track. Change one problem at a time with mode="mix", and use measure(ticket=...) to confirm the change. Decide by ear, not by numbers.
+- For a mixdown, listen first, then measure(take=...) for loudness, peaks, band balance and stereo before the next listen releases it. Pass reference for a local reference track. For the whole balance, call mix_report(bar=..., bars=8) on the busiest section: it shows each track's level, who leads each band and which tracks compete or cover each other. compare_bar=... shows what got louder or quieter in another drop. Treat its findings as places to listen (listen_preview with solo), not as faults: a pad under a lead is meant to be covered. Prefer a fader or a part change to stacking EQ. Change one problem at a time with mode="mix", and use measure(ticket=...) to confirm the change. Decide by ear, not by numbers.
 
 ## Examples
 

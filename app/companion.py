@@ -1736,7 +1736,7 @@ async def measure(
 async def mix_report(
     session: str, bar: int, bars: int = 8, compare_bar: int | None = None
 ) -> dict:
-    """Who does what in the mix: records every sounding track, group and return beside Main (1-16 bars, one or two passes) and returns per track fader, pan, solo and routing state, level as heard after its group, width and main band. bands names who leads each range. covered_pct is how much of a track lies 10 dB or more under the rest, normal for a background layer. compete lists pairs within 6 dB in one band, with the % of the rarer one's time. not_heard says why a track is silent. compare_bar adds level changes in a second section. Use it to find what to listen to, then judge by ear."""
+    """Level, fader, pan, width, solo and routing state of every sounding track, group and return, as heard after group effects. bands: who leads each range. compete: pairs within 6 dB in a range, with % of the rarer one's time. covered_pct: share 10 dB or more under the rest, normal for a background layer. not_heard: why others are silent. Plays 1-16 bars one to three times. compare_bar adds level changes in a second section. Use it to choose what to listen to, then judge by ear."""
     async with lock:
         b = bind(live(), session)
         require(not pending(b), "Finish pending audition first")

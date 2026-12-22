@@ -1,6 +1,6 @@
 # Improvement plan 2: from working edits to better music
 
-Status: Phases 1, 2 and 3, the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. Phase 0 is answered below. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
+Status: Phases 1, 2 and 3, the mix report (4.1), the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. Phase 0 is answered below. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
 
 It draws on three sources: the agent's notes from a full remix, the owner's listening review, and a read-only comparison of the saved remix with its original. Song, track and sample names are left out.
 
@@ -118,6 +118,8 @@ It reports and never blocks, because each item may be deliberate. The agent fixe
 - which tracks dominate each frequency range, including 2 to 5 kHz
 - the pairs that mask each other most
 - the change between two sections, such as drop 1 and drop 2
+
+**Built.** Parts add up to Main within 0.4 dB in every band on a scratch Set without Main effects. A bass in a ducked group reads 8.5 dB lower than its own output, as it should. A section with more than 23 parts takes a second pass.
 
 The pinned upstream project already has masking and band analysis to reuse. If one-pass recording fails in Phase 0, this falls back to a few groups at a time.
 

@@ -100,6 +100,21 @@ Checked in Live 12.4 on a 20-track copy. See the [listening log](../LISTENING.md
 
 **Checks.** A batch scans the Set before the first write and after the last one, and stops if anything outside the plan changed. Each step still reads back its own result. An outside edit during a batch is therefore found at the end.
 
+**Report on the mix.** `mix_report(bar=33, bars=8)` records every sounding track, every group that changes the sound, the returns and Main, then measures them. It adds one temporary track per part and removes them again. Up to 23 parts fit in one pass, so a full section may play two or three times. Nothing in the Set changes.
+
+| Field | Meaning |
+| --- | --- |
+| `tracks` | One row per track: group, fader, pan, level in LUFS as heard, peak, width, strongest band, how much is covered and by what, and its state (solo, automated fader, devices off, bypasses its group) |
+| `bands` | Up to three leading tracks in each of nine frequency ranges |
+| `compete` | Pairs within 6 dB of each other in one range, with the percentage of the rarer track's time |
+| `not_heard` | Every silent track and why: muted, in a muted group, not soloed, no clips here, or not routed to Main |
+| `main` | Loudness, true peak, dynamics, balance and stereo of the section |
+| `take` | The recording of Main, for `hear` or `measure` |
+
+How it works: each part is split into 0.1 s moments and nine frequency ranges with an FFT. A track's own output comes before its group's effects, so AMLL also records the group and applies its gain, per moment and range, to the tracks inside. A bass that is ducked by its group is judged as ducked. `peak_db` and `side_to_mid_db` describe the track's own output, before its group.
+
+`covered_pct` counts the moments and ranges in which everything else is at least 10 dB louder, weighted like loudness. A high value is normal for a pad or a reverb and a problem for a lead. Processing on Main is not split between tracks. `compare_bar=65` measures a second section of the same length and lists the tracks whose level moved by at least 1 dB against the mix, plus those that play in only one of them. Clear solos before comparing.
+
 **Measure a take.** `measure(take=...)` returns loudness, true peak, dynamics, band balance and stereo from a recording you already have. `measure(ticket=...)` shows A and what B changed. `reference` accepts a local audio file and adds EQ Eight suggestions. Nothing plays and nothing leaves the computer. Measure a take before the next listen, because older takes are released.
 
 **Shorter calls.** `session` defaults to the open verified copy. `rollback()` without a ticket reverts the latest change.
@@ -255,7 +270,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 62-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 30 tools covering copy protection, lasting preferences, the song map, the closing check, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 63-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 31 tools covering copy protection, lasting preferences, the song map, the closing check, composition, listening, measuring, the mix report, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 
