@@ -6,6 +6,7 @@ import re
 import time
 from collections import OrderedDict
 from copy import deepcopy
+from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Literal
@@ -20,7 +21,7 @@ import note_edits
 import track_ops
 import arrange
 import units
-from bridge import check_copy, CLIP
+from bridge import changes, check_copy, CLIP
 from listening import CheckFailed, Range, compare, digest, require, save
 
 
@@ -169,6 +170,7 @@ class Copy(Section):
     to_bar: int = Field(ge=1, le=4096)
     times: int = Field(default=1, ge=1, le=16)
     tracks: list[Target] | None = Field(default=None, min_length=1, max_length=64)
+    crossing: Literal["refuse", "skip"] = "refuse"
 
 
 Step = Part | Patch | Setting | Controls | Effect | Clone | Send | Copy
@@ -305,16 +307,20 @@ def plan_copy(b, song, item, tracks, aliases, intervals):
         (item.to_bar - item.bar + n * item.bars) * span.measure
         for n in range(item.times)
     ]
-    out = []
+    out, cut = [], []
     for i in chosen:
         row = tracks[i]
         if row["is_foldable"] is True:
             require(not item.tracks, f"{row['name']} is a group. List its child tracks")
             continue
         clips = b.get(edits.ref(row) + " arrangement_clips", CLIP)
-        found = arrange.inside(clips, span, row["name"], span.measure)
+        found, crossing = arrange.inside(clips, span, row["name"], span.measure)
+        cut.extend(crossing)
         if not found:
-            require(not item.tracks, f"{row['name']} has no clips in that section")
+            require(
+                crossing or not item.tracks,
+                f"{row['name']} has no clips in that section",
+            )
             continue
         held = intervals.setdefault(
             i, [(c["start_time"], c["end_time"]) for c in clips]
@@ -342,8 +348,15 @@ def plan_copy(b, song, item, tracks, aliases, intervals):
                 shifts=shifts,
             )
         )
+    # Name them all at once, so one retry is enough.
+    require(
+        not cut or item.crossing == "skip",
+        f"{len(cut)} clips cross the section edge: {', '.join(cut[:12])}"
+        + (", ..." if len(cut) > 12 else "")
+        + '. Change the bars, limit tracks, or set crossing="skip" to leave these out',
+    )
     require(out, "No clips in that section")
-    return out
+    return out, cut
 
 
 def expand(b, song, operations, mode):
@@ -569,7 +582,12 @@ def expand(b, song, operations, mode):
                         "Use one persistent solo or listen_preview(solo=[...]) for multiple tracks",
                     )
                 require(
-                    (item.field == "tempo") == (index is None), "Only tempo omits track"
+                    item.field != "tempo" or index is None,
+                    "Tempo belongs to the whole song. Leave out track",
+                )
+                require(
+                    item.field == "tempo" or index is not None,
+                    f"Give the track whose {item.field} to set",
                 )
                 require(
                     item.field != "tempo" or mode == "compose",
@@ -589,7 +607,7 @@ def expand(b, song, operations, mode):
                 out.append(dict(kind="effect", track=index, effect=item.effect))
                 deferred.append(f"{number}: load {item.effect} and verify")
             elif isinstance(item, Copy):
-                out = plan_copy(b, song, item, tracks, aliases, intervals)
+                out, cut = plan_copy(b, song, item, tracks, aliases, intervals)
             else:
                 for p in item.parameters:
                     spec = dict(
@@ -679,6 +697,8 @@ def expand(b, song, operations, mode):
                     bars=[item.to_bar, last],
                     note="Clip envelopes are copied. Track automation is not.",
                 )
+                if cut:
+                    row["left_out"] = cut
             elif isinstance(item, Section):
                 row["bars"] = [item.bar, item.bar + item.bars * len(out) - 1]
             summary.append(row)
@@ -700,10 +720,14 @@ def ensure(b, tx, expected):
     s = b.song()
     check_copy(s, b.expected)
     require(
-        s["$id"] == tx["song"]
-        and str(b.expected) == tx["set"]
-        and b.fingerprint(expected_view=tx["view"]) == expected,
-        "Set changed. Inspect the working copy before continuing.",
+        s["$id"] == tx["song"] and str(b.expected) == tx["set"],
+        "A different Set is open. Reopen the working copy before continuing.",
+    )
+    now = b.fingerprint(expected_view=tx["view"])
+    require(
+        now == expected,
+        "Set changed. Inspect the working copy before continuing."
+        + b.explain(expected, now),
     )
 
 
@@ -806,7 +830,11 @@ def only_planned(before, after, steps):
     for key in ("song", "returns", "main"):
         require(before[key] == after[key], f"{key} changed during the batch")
     for t, u in pairs.values():
-        require(t == u, f"{t.get('name', 'A track')} changed outside the plan")
+        require(
+            t == u,
+            f"{t.get('name', 'A track')} changed outside the plan: "
+            + "; ".join(islice(changes(t, u), 3)),
+        )
 
 
 def restore(b, tx):
@@ -1060,6 +1088,7 @@ async def run(
     # Taken last, so nothing can change between this scan and the first write.
     scan = b.scan(expected_view=view)
     state = digest(scan)
+    b.remember(state, scan)
     stat = b.expected.stat()
     key = digest(
         [
@@ -1144,6 +1173,7 @@ async def run(
         now = b.scan(expected_view=view)
         only_planned(scan, now, tx["steps"])
         tx["state"] = digest(now)
+        b.remember(tx["state"], now)
         tx["colors"] = planned_colors(b, tx)
         track_ops.guard_sessions(b, tx)
         result = dict(
@@ -1156,6 +1186,8 @@ async def run(
             captures=2 if mix else 0,
             checkpoint=ticket + "-claim.json",
         )
+        if skipped := [name for row in summary for name in row.get("left_out", [])]:
+            result["left_out"] = skipped
         if mix:
             position = "comparison"
             take = await b.capture(bar, bars, 1, 0, restore_view=view)

@@ -10,6 +10,7 @@ import time
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from MCP_Server import extended_tools as live
+from bridge import CONTROL
 from audio_clips import imported, source, sha, ref, match
 from listening import require
 
@@ -131,7 +132,8 @@ def device_at(b, track, device):
     obj = b.get(f"live_set tracks {track} devices {device}", DEVICE)
     require(
         obj["class_name"] in (SIMPLER, *RACKS),
-        "Choose a Simpler or instrument or drum rack",
+        f"{obj['name']} is {obj['class_name']}, which has no readable sample. "
+        "Choose a Simpler, or a rack holding one",
     )
     return obj
 
@@ -237,7 +239,7 @@ def fingerprint_samples(b, tracks, maps=()):
     b.populate(
         list(maps)
         + [
-            (d, "parameters", ref(d) + " parameters", "name value automation_state")
+            (d, "parameters", ref(d) + " parameters", "name " + CONTROL)
             for d in devices[outer:]
         ]
         + [

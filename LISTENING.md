@@ -1,5 +1,29 @@
 # Ableton MCP Live Listen (AMLL) • listening log
 
+## A plug-in-heavy song
+
+Live 12.4 Suite on Windows, 2026-12-21, on the working copy of a 34-track song with 609 Arrangement clips and 4,918 top-level device controls. An agent's remix had been stopped by `Incomplete Live batch` on every edit. No audio was judged by ear here.
+
+Two causes, both fixed:
+
+- **Too many controls.** The Remote Script remembers 4,096 object IDs and drops the oldest. A scan listed every control with an ID, so it pushed out the tracks and clips it still had to read. Scans now list controls without IDs. Cleanup had the same problem and reported `CheckFailed`.
+- **A control moving by itself.** A Max LFO switched a rack's Chain Selector between 0 and 89 about once a second, with Live stopped. Any two scans could differ, so rollbacks were refused. Live marks such controls as disabled. AMLL now ignores their value and still checks their name, state and everything else.
+
+| Check on the song | Write | Rollback |
+|---|---|---|
+| Tempo 120 to 160 | 2.70 s | 3.47 s |
+| Switch one device off | 2.49 s | 3.81 s |
+| Tempo, device, 4 mutes, 3 volumes and a new Drum Rack part | 9.77 s | 5.15 s |
+| MIDI phrase on an existing piano | 2.91 s | 3.99 s |
+| Clone the track carrying the LFO | 4.99 s | 5.26 s |
+| Two volumes compared over two bars, both captures included | 24.86 s | 6.30 s |
+| Bars 17-24 of every track to bars 41-48, five edge-crossing clips left out | 18.98 s | 12.88 s |
+
+A full scan took 1.12 s. After each rollback a scan matched the one taken before it. The added Echo targets were matched to the saved file by tag, range and value. No Echo automation has been written in Live yet.
+
+- **Clips that remember an older tempo.** Unwarped clips placed before a tempo change can store an end past the point where they stop in the Arrangement. Live trims it in a copy, which first made section copies fail. AMLL now accepts a different end only if both ends lie past the last audible sample, allowing for transposition. A trimmed untransposed clip and a trimmed transposed clip each matched their source at a correlation of 1.0000 with no offset.
+- **Clips crossing a section edge.** Five of them stopped the copy one at a time. The refusal now lists them all, and `"crossing":"skip"` copies the rest.
+
 ## Held plans, section copies and displayed values
 
 Live 12.4 Suite on Windows, 2026-12-21, on a fresh copy of the 20-track group test Set at 132 BPM. This was a check of behaviour and timing, not of music. No audio was judged by ear. After each batch was rolled back, a scan of the Set matched the scan taken before it.

@@ -21,6 +21,69 @@ VIEW = "selected_track selected_scene highlighted_clip_slot detail_clip"
 TIMES = "start_time end_time start_marker end_marker loop_start loop_end".split()
 
 
+# Live's script remembers 4096 object IDs and drops the oldest. A plug-in-heavy
+# Set has more parameters than that, so listing them with IDs would push out the
+# tracks and clips a scan still has to read. populate never needs these by ID.
+UNNUMBERED = (" parameters", " warp_markers")
+
+
+def read(path, fields, ids=True):
+    params = dict(path=path, properties=fields.split())
+    return params if ids else dict(params, ids=False)
+
+
+CONTROL = "value automation_state is_enabled"
+
+
+def steady(device):
+    """Forget values that something else in the Set is driving.
+
+    Live disables a control while a Macro or a modulator such as the Max LFO
+    owns it. Nobody can edit it by hand, and it can move while Live is stopped,
+    so its momentary value says nothing about a change. Its driver, name and
+    disabled state still count.
+    """
+    rows = device.get("parameters", [])
+    for row in rows:
+        still(row)
+    # A modulated Device On also flips the device's activity.
+    if rows and rows[0].get("name") == "Device On" and "value" not in rows[0]:
+        device.pop("is_active", None)
+    for chain in device.get("chains", []):
+        for child in chain.get("devices", []):
+            steady(child)
+
+
+def still(control):
+    if control.get("is_enabled") is False:
+        control.pop("value", None)
+    else:
+        control.pop("is_enabled", None)
+
+
+def changes(old, new, where=()):
+    """Name what differs between two scans, for a refusal someone can act on."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        name = new.get("name") or old.get("name")
+        inner = (*where, name) if isinstance(name, str) else where
+        for k in dict.fromkeys([*old, *new]):
+            if old.get(k) != new.get(k):
+                yield from changes(old.get(k), new.get(k), (*inner, k))
+    elif (
+        isinstance(old, list)
+        and isinstance(new, list)
+        and len(old) == len(new)
+        and all(isinstance(x, dict) for x in old + new)
+    ):
+        for x, y in zip(old, new):
+            if x != y:
+                yield from changes(x, y, where[:-1])
+    elif isinstance(old, list) and isinstance(new, list):
+        yield " > ".join(where) + f": {len(old)} to {len(new)} items"
+    else:
+        yield " > ".join(where) + f": {str(old)[:40]} to {str(new)[:40]}"
+
+
 def settle(clip, source):
     """Drop float noise. Live rewrites an unwarped clip's times when a neighbour lands."""
     if isinstance(source, dict) and source.get("warping") is False:
@@ -71,13 +134,16 @@ def stable(v):
 class Bridge:
     automation_pass = None
     observe_lane = None
+    seen = {}
 
     def __init__(self, folder=None, expected=None):
         self.folder = folder
         self.expected = expected
         self.taking = False
         require(
-            connection.session_token(), "Start the matching authenticated Remote Script"
+            connection.session_token(),
+            "Live is not ready. Wait if it is starting, or open it with the AbletonMCP "
+            "control surface selected. Then call remix_status.",
         )
         self.client = connection.AbletonConnection("127.0.0.1", connection.live_port())
         require(self.client.connect(), self.client.last_error or "Bridge unavailable")
@@ -94,9 +160,7 @@ class Bridge:
         self.client.disconnect()
 
     def get(self, path, properties):
-        result = self.client.send_command(
-            "lom_get", dict(path=path, properties=properties.split())
-        )
+        result = self.client.send_command("lom_get", read(path, properties))
         if "items" in result:
             require(
                 result["length"] == len(result["items"]),
@@ -224,8 +288,12 @@ class Bridge:
         result = await self.inner.call_tool(name, args)
         return json.loads(result.content[0].text)
 
-    def read_many(self, requests):
-        """Bound each main-thread batch. No writes or arbitrary methods."""
+    def read_many(self, requests, unnumbered=()):
+        """Bound each main-thread batch. No writes or arbitrary methods.
+
+        Lists whose path ends in one of unnumbered come back without IDs.
+        """
+        unnumbered = tuple(unnumbered)
         out = []
         # Keep large note/parameter replies bounded. Small property reads can
         # share a tick instead of paying for another trip to Live.
@@ -243,15 +311,25 @@ class Bridge:
             chunk = requests[i:end]
             i = end
             commands = [
-                dict(type="lom_get", params=dict(path=p, properties=fields.split()))
+                dict(
+                    type="lom_get",
+                    params=read(p, fields, ids=not p.endswith(unnumbered)),
+                )
                 if fields
                 else dict(type="clip_get_notes", params=dict(clip_path=p))
                 for p, fields in chunk
             ]
             rows = self.client.send_command("batch", dict(commands=commands))["results"]
-            require(len(rows) == len(chunk), "Incomplete Live batch")
+            # Live stops at the first refused read, so its row comes last.
+            require(
+                len(rows) == len(chunk) or (rows and rows[-1]["status"] != "success"),
+                "Incomplete Live batch",
+            )
             for (path, fields), row in zip(chunk, rows):
-                require(row["status"] == "success", "Read failed at " + path)
+                require(
+                    row["status"] == "success",
+                    f"Live refused to read {path}: {row.get('message')}",
+                )
                 value = row["result"]
                 if not fields:
                     value = value["notes"]
@@ -282,7 +360,9 @@ class Bridge:
         )
 
     def populate(self, jobs):
-        rows = self.read_many([(path, fields) for _, _, path, fields in jobs])
+        rows = self.read_many(
+            [(path, fields) for _, _, path, fields in jobs], UNNUMBERED
+        )
         for (obj, key, _, _), value in zip(jobs, rows, strict=True):
             obj[key] = value
 
@@ -300,7 +380,7 @@ class Bridge:
             jobs.extend(
                 [
                     (t, "devices", p + " devices", "name class_name is_active"),
-                    (t, "sends", p + " mixer_device sends", "name value"),
+                    (t, "sends", p + " mixer_device sends", "name value is_enabled"),
                 ]
             )
             if i < len(state["tracks"]):
@@ -308,6 +388,10 @@ class Bridge:
                 if t.get("is_foldable") is not True:
                     jobs.append((t, "clips", p + " arrangement_clips", CLIP))
         self.populate(jobs)
+        for t in owners:
+            for send in t["sends"]:
+                if send.get("is_enabled") is not False:
+                    send.pop("is_enabled", None)
         return state if track is None else owners[0]
 
     def fingerprint(
@@ -329,7 +413,19 @@ class Bridge:
                         if target[1] == n.get("note_id"):
                             n.pop("mute", None)
         stamp = digest(state)
+        self.remember(stamp, state)
         return (stamp, full) if include_full else stamp
+
+    def remember(self, stamp, state):
+        self.seen = {**dict(list(self.seen.items())[-3:]), stamp: state}
+
+    def explain(self, expected, now):
+        """What moved since a scan this process still holds. Empty otherwise."""
+        if expected not in self.seen or now not in self.seen:
+            return ""
+        rows = list(changes(self.seen[expected], self.seen[now]))
+        more = f" and {len(rows) - 3} more" if len(rows) > 3 else ""
+        return " Changed: " + "; ".join(rows[:3]) + more + "."
 
     def scan(self, *, expected_view=None, configuring=None):
         """The visible state behind a fingerprint, for comparing two moments."""
@@ -342,9 +438,7 @@ class Bridge:
         for t in state["tracks"] + state["returns"] + [state["main"]]:
             p = "id " + str(t["$id"])
             for param in ("volume", "panning"):
-                jobs.append(
-                    (t, param, p + " mixer_device " + param, "value automation_state")
-                )
+                jobs.append((t, param, p + " mixer_device " + param, CONTROL))
             for device in t["devices"]:
                 if configuring is None or device["$id"] != configuring:
                     jobs.append(
@@ -352,7 +446,7 @@ class Bridge:
                             device,
                             "parameters",
                             "id " + str(device["$id"]) + " parameters",
-                            "name value automation_state",
+                            "name " + CONTROL,
                         )
                     )
             for c in t.get("clips", []):
@@ -383,6 +477,11 @@ class Bridge:
         from samplers import fingerprint_samples
 
         self.media_paths = fingerprint_samples(self, state["tracks"], maps)
+        for t in state["tracks"] + state["returns"] + [state["main"]]:
+            for control in (t["volume"], t["panning"], *t["sends"]):
+                still(control)
+            for device in t["devices"]:
+                steady(device)
         self.media_paths.extend(
             c["source"].get("file_path")
             for t in state["tracks"]

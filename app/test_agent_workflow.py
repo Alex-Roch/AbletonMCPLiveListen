@@ -4,6 +4,7 @@
 import asyncio
 import json
 import uuid
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -15,8 +16,11 @@ import companion as api
 import arrange
 import composition
 import efficient
+import envelopes
+import retention
+import track_ops
 import units
-from bridge import Bridge
+from bridge import Bridge, changes
 from test_composition import MORE, PART, session
 
 
@@ -159,22 +163,49 @@ def test_copy_section_round_trip(session):
     assert call("rollback", ticket=r["ticket"])["verified"] and b.fingerprint() == stamp
 
 
+def unwarped_clip(**values):
+    return dict(
+        dict(
+            name="Glass",
+            start_time=4.0,
+            end_time=5.0,
+            loop_start=0.00799996878121878,
+            loop_end=0.60799996878121877,
+            start_marker=0.00799996878121878,
+            end_marker=0.7133332813020313,
+            looping=False,
+            content=dict(warping=False, gain=0.5, pitch_coarse=0, pitch_fine=0),
+        ),
+        **values,
+    )
+
+
 def test_unwarped_copies_allow_rounding_only():
     """Live 12.4.16 moved the loop end of an unwarped copy by 1e-7 s."""
-    clip = dict(
-        name="Glass",
-        loop_start=0.00799996878121878,
-        loop_end=0.30799996878121877,
-        start_marker=0.00799996878121878,
-        end_marker=0.5133332813020313,
-        content=dict(warping=False, gain=0.5),
-    )
-    rounded = dict(clip, loop_end=0.30799986378787125)
-    assert arrange.alike(clip, rounded)
-    assert not arrange.alike(clip, dict(clip, loop_end=0.3085))
-    assert not arrange.alike(clip, dict(clip, content=dict(warping=False, gain=0.4)))
+    clip = unwarped_clip()
+    noise = 0.60799986378787125
+    assert not arrange.differences(clip, dict(clip, loop_end=noise), 90)
+    quiet = dict(clip, content=dict(clip["content"], gain=0.4))
+    assert arrange.differences(clip, quiet, 90) == [
+        "Glass > content > gain: 0.5 to 0.4"
+    ]
     warped = dict(clip, content=dict(warping=True, gain=0.5))
-    assert not arrange.alike(warped, dict(warped, loop_end=0.30799986378787125))
+    assert arrange.differences(warped, dict(warped, loop_end=noise), 90)
+
+
+def test_unheard_end_may_be_trimmed():
+    """One beat at 120 BPM is heard for 0.5 s. Live trims a longer stored end."""
+    clip = unwarped_clip()
+    heard = clip["loop_start"] + 0.5
+    assert not arrange.differences(clip, dict(clip, loop_end=heard), 120)
+    assert arrange.differences(clip, dict(clip, loop_end=heard - 0.001), 120)
+    assert arrange.differences(clip, dict(clip, start_marker=0.0), 120)
+    low = dict(clip, content=dict(warping=False, pitch_coarse=-12, pitch_fine=0))
+    half = clip["loop_start"] + 0.25
+    assert not arrange.differences(low, dict(low, loop_end=half), 120)
+    assert arrange.differences(low, dict(low, loop_end=half - 0.001), 120)
+    looped = dict(clip, looping=True)
+    assert arrange.differences(looped, dict(looped, loop_end=heard), 120)
 
 
 def test_neighbour_noise_on_unwarped_audio(session, monkeypatch):
@@ -208,7 +239,7 @@ def test_copy_refusals(session):
     write(call, [PART, dict(MORE, repeat=1)], "a")
     stamp = b.fingerprint()
     for op, message in [
-        (dict(bar=2, bars=2, to_bar=9), "crosses the section edge"),
+        (dict(bar=2, bars=2, to_bar=9), "1 clips cross the section edge.*crossing="),
         (dict(bar=1, bars=2, to_bar=3), "already has a clip"),
         (dict(bar=1, bars=2, to_bar=2), "already has a clip"),
         (dict(bar=20, bars=2, to_bar=30), "No clips"),
@@ -367,3 +398,169 @@ def test_measure(tmp_path, monkeypatch):
     assert call(take=takes[0], reference=louder)["reference"]["observations"]
     with pytest.raises(ToolError):
         call()
+
+
+def heavy(sim, tracks=30, controls=200):
+    """More plug-in parameters than Live's script can remember IDs for."""
+    for i in range(tracks):
+        sim.song.create_midi_track(-1)
+        track = sim.song.tracks[-1]
+        track.name = f"Heavy {i}"
+        track.insert_device("Operator")
+        device = track.devices[0]
+        device.parameters = list(device.parameters) + [
+            fake_live.FakeParam(f"Macro {k}", 0.5) for k in range(controls)
+        ]
+        track.create_midi_clip(0, 16)
+
+
+def test_plugin_heavy_set_is_editable(session):
+    b, sim, call = session
+    heavy(sim)
+    count = sum(len(d.parameters) for t in sim.song.tracks for d in t.devices)
+    assert count > 4096
+    stamp = b.fingerprint()
+    volume = dict(op="set", track="Heavy 2", field="volume", value=0.5)
+    write(call, [volume, PART])
+    assert b.fingerprint() != stamp
+    assert call("rollback")["verified"] and b.fingerprint() == stamp
+    # The parameters still count, even though they carry no IDs.
+    sim.song.tracks[-1].devices[0].parameters[-1].value = 0.6
+    assert b.fingerprint() != stamp
+
+
+def test_many_session_slots_do_not_crowd_out_media_checks(session):
+    b, sim, _ = session
+    heavy(sim, tracks=24, controls=0)
+    for track in sim.song.tracks:
+        slots = list(track.clip_slots)
+        track.take_lanes = []
+        track.clip_slots = slots + [type(slots[0])() for _ in range(200)]
+    assert sum(len(t.clip_slots) for t in sim.song.tracks) > 4096
+    assert isinstance(retention.references(b), set)
+
+
+def test_refused_read_names_the_path_and_reason(session):
+    b, _, _ = session
+    with pytest.raises(RuntimeError, match=r"id 99 devices: Unknown id 99"):
+        b.read_many([("live_set", "tempo"), ("id 99 devices", "name")] * 2)
+
+
+def test_tempo_wording(session):
+    _, _, call = session
+    with pytest.raises(ToolError, match="whole song. Leave out track"):
+        call(operations=[dict(op="set", track=0, field="tempo", value=160)])
+    with pytest.raises(ToolError, match="Give the track whose volume"):
+        call(operations=[dict(op="set", field="volume", value=0.5)])
+
+
+@pytest.mark.parametrize("cause", [ConnectionRefusedError("x"), TimeoutError()])
+def test_lost_connection_says_what_to_do(monkeypatch, cause):
+    def gone():
+        raise cause
+
+    monkeypatch.setattr(api, "live", gone)
+    with pytest.raises(ToolError, match="Live stopped answering.*check pending"):
+        asyncio.run(api.app.call_tool("remix_status", {}))
+
+
+def test_other_crashes_stay_private(monkeypatch):
+    def broken():
+        raise KeyError("internal detail")
+
+    monkeypatch.setattr(api, "live", broken)
+    with pytest.raises(ToolError) as caught:
+        asyncio.run(api.app.call_tool("remix_status", {}))
+    assert "internal detail" not in str(caught.value)
+    assert "stopped answering" not in str(caught.value)
+
+
+def test_modulated_control_does_not_block_editing(session, monkeypatch):
+    """A Max LFO moves its target while Live is stopped. Live disables that target."""
+    b, sim, call = session
+    device = sim.song.tracks[0].devices[0]
+    driven = fake_live.FakeParam("Chain Selector", 0.0, 0, 127)
+    driven.is_enabled = False
+    device.parameters = [*device.parameters, driven]
+    inner = b.client.send_command
+
+    def wobble(*args, **kwargs):
+        driven.value = 89.0 - driven.value
+        return inner(*args, **kwargs)
+
+    monkeypatch.setattr(b.client, "send_command", wobble)
+    stamp = b.fingerprint()
+    assert all(b.fingerprint() == stamp for _ in range(3))
+    write(call, [dict(op="set", track=0, field="volume", value=0.5)])
+    assert call("rollback")["verified"] and b.fingerprint() == stamp
+    # Taking the modulator away is still a change.
+    driven.is_enabled = True
+    assert b.fingerprint() != stamp
+
+
+def test_refusal_names_what_changed(session):
+    b, sim, call = session
+    write(call, [dict(op="set", track=0, field="volume", value=0.5)])
+    control = sim.song.tracks[0].devices[0].parameters[-1]
+    control.value = 0.25
+    with pytest.raises(ToolError, match=f"Set changed.*Changed: .*{control.name}"):
+        call("rollback")
+
+
+def test_changes_are_readable():
+    def track(value, clips):
+        controls = [dict(name="Decay", value=value)]
+        device = dict(name="Verb", parameters=controls)
+        return dict(tracks=[dict(name="Bell", devices=[device], clips=clips)])
+
+    assert list(changes(track(1, []), track(2, []))) == [
+        "Bell > Verb > Decay > value: 1 to 2"
+    ]
+    assert list(changes(track(1, []), track(1, [{}]))) == ["Bell > clips: 0 to 1 items"]
+
+
+def test_track_inspection_lists_each_sample_once(session):
+    b, sim, _ = session
+    sim.song.create_audio_track(-1)
+    index = len(sim.song.tracks) - 1
+    for at, path in ((0, r"C:\a.wav"), (4, r"C:\b.wav"), (8, r"C:\a.wav")):
+        sim.song.tracks[-1].create_audio_clip(path, at)
+    info = track_ops.inspect_track(b, index)
+    assert info["files"] == [r"C:\a.wav", r"C:\b.wav"]
+    assert [c["file"] for c in info["clips"]] == [0, 1, 0]
+
+
+def test_hear_reports_playable_length(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "RUNS", tmp_path)
+    token, take = uuid.uuid4().hex, uuid.uuid4().hex
+    folder = tmp_path / token / "evidence" / take / "audio"
+    folder.mkdir(parents=True)
+    (folder / "quality.json").write_text("{}")
+    sf.write(folder / "range.wav", np.zeros((16 * 8000, 2)), 8000)
+    with pytest.raises(ToolError, match=r"plays 16\.00 s"):
+        asyncio.run(
+            api.app.call_tool("hear", dict(session=token, take=take, offset=16))
+        )
+
+
+def test_verified_echo_controls():
+    device = ET.fromstring(
+        "<Echo><Feedback><Manual Value='0.75'/><AutomationTarget Id='7'/></Feedback></Echo>"
+    )
+    node, low, high, unit, _ = envelopes.resolve(device, "Feedback", None)
+    assert node.tag == "Feedback" and (low, high, unit) == (0, 1, "fraction")
+    with pytest.raises(RuntimeError, match="No verified saved units"):
+        envelopes.resolve(device, "Unknown", None)
+
+
+def test_copy_can_skip_clips_crossing_the_edge(session):
+    b, _, call = session
+    lead = write(call, [PART, dict(MORE, repeat=1)], "a")["aliases"]["lead"]
+    stamp = b.fingerprint()
+    assert spans(b, lead) == [(0, 8), (8, 12)]
+    op = dict(op="copy", bar=2, bars=2, to_bar=9, crossing="skip")
+    result = write(call, [op], "b")
+    assert len(result["left_out"]) == 1 and "bars 1 to 3" in result["left_out"][0]
+    assert spans(b, lead) == [(0, 8), (8, 12), (36, 40)]
+    assert call("rollback", ticket=result["ticket"])["verified"]
+    assert b.fingerprint() == stamp

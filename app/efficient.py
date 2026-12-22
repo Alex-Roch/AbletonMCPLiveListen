@@ -12,6 +12,8 @@ import uuid
 import retention
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from MCP_Server.connection import AbletonConnectionError
 from listening import Range, require, subrange
 from bridge import check_copy
 
@@ -87,7 +89,17 @@ class CompactServer(MCPServer):
             tool = self._tool_manager.get_tool(name)
             if tool and "session" in tool.parameters.get("required", []):
                 arguments = dict(arguments or {}, session=await self.open_session())
-        result = await super().call_tool(name, arguments, context)
+        try:
+            result = await super().call_tool(name, arguments, context)
+        except UnexpectedToolError as exc:
+            # The SDK hides unexpected errors. A lost connection is worth naming.
+            if not isinstance(exc.__cause__, (OSError, AbletonConnectionError)):
+                raise
+            raise ToolError(
+                f"Error executing tool {name}: Live stopped answering. Wait if it is "
+                "starting or busy, then call remix_status. After an edit, check pending "
+                "there before repeating it."
+            ) from exc
         if not getattr(result, "is_error", False):
             for part in getattr(result, "content", []):
                 if part.type == "text" and part.text.startswith(("{\n", "[\n")):
@@ -300,6 +312,10 @@ def take_summary(take):
         take=Path(take["directory"]).parent.name,
         beats=r["requested_beats"],
         capture_beats=r["capture_beats"],
+        # What hear can play. capture_s is the time Live spent recording.
+        audio_s=round(
+            (r["requested_frames"][1] - r["requested_frames"][0]) / r["rate"], 3
+        ),
         capture_s=0 if take.get("reused") else r["capture_seconds"],
         reused=bool(take.get("reused")),
         peak=round(r["requested"]["peak"], 5),

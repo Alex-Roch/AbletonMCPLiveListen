@@ -20,9 +20,18 @@ def describe(path):
     from MCP_Server.audio_analysis import analyze
 
     full = analyze(path)
+    count = full.get("clipped_samples")
+    # The analyzer counts from 0.9999. listen counts what reaches 16-bit full
+    # scale. Say which, or the two look like a disagreement.
+    observations = [
+        f"{count} samples within 0.001 dB of full scale — likely clipping."
+        if count and "samples at full scale" in x
+        else x
+        for x in full.get("observations", [])
+    ]
     return dict(
         {k: full[k] for k in KEEP if k in full},
-        observations=full.get("observations", []),
+        observations=observations,
     )
 
 

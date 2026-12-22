@@ -35,6 +35,33 @@ PARAMS = {
     ("MultibandDynamics", "Time Scaling"): ("GlobalTime", 0.1, 10, "factor"),
     ("MultibandDynamics", "Low-Mid Crossover"): ("SplitLowMid", 30, 3000, "Hz"),
     ("MultibandDynamics", "Mid-High Crossover"): ("SplitMidHigh", 301, 14999, "Hz"),
+    # Tags, ranges and values below were matched between a saved Live 12.4 Set
+    # and the open one. Gains stop at unity and Echo feedback below runaway.
+    ("Echo", "Feedback"): ("Feedback", 0, 1, "fraction"),
+    ("Echo", "Dry Wet"): ("DryWet", 0, 1, "wet fraction"),
+    ("Echo", "Input Gain"): ("InputGain", -40, 0, "dB"),
+    ("Echo", "Output"): ("OutputGain", 0, 1, "linear amplitude, 1 = unity"),
+    ("Echo", "HP Freq"): ("Filter_HighPassFrequency", 20, 19999, "Hz"),
+    ("Echo", "LP Freq"): ("Filter_LowPassFrequency", 20, 19999, "Hz"),
+    ("Echo", "Dly < Mod"): ("Modulation_AmountDelay", 0, 1, "fraction"),
+    ("Echo", "Flt < Mod"): ("Modulation_AmountFilter", 0, 1, "fraction"),
+    ("Echo", "Reverb Level"): ("Reverb_Level", 0, 1, "fraction"),
+    ("Echo", "Reverb Decay"): ("Reverb_Decay", 0, 1, "fraction"),
+    ("Echo", "Noise Amt"): ("Noise_Amount", 0, 1, "fraction"),
+    ("Echo", "Wobble Amt"): ("Wobble_Amount", 0, 1, "fraction"),
+    ("Echo", "Stereo Width"): ("StereoWidth", 0, 2, "factor"),
+    ("StereoGain", "Mid/Side Balance"): ("MidSideBalance", 0, 2, "0 mid to 2 side"),
+    ("StereoGain", "Bass Freq"): ("BassMonoFrequency", 50, 500, "Hz"),
+    ("AutoPan", "Amount"): ("Lfo/LfoAmount", 0, 1, "fraction"),
+    ("AutoPan", "Frequency"): ("Lfo/Frequency", 0.0501, 90, "Hz"),
+    ("GlueCompressor", "Threshold"): ("Threshold", -40, 0, "dB"),
+    ("GlueCompressor", "Dry/Wet"): ("DryWet", 0, 1, "wet fraction"),
+    ("Overdrive", "Filter Freq"): ("MidFreq", 50, 20000, "Hz"),
+    ("Overdrive", "Drive"): ("Drive", 0, 100, "percent"),
+    ("Overdrive", "Dry/Wet"): ("DryWet", 0, 100, "percent wet"),
+    ("Overdrive", "Tone"): ("Tone", 0, 100, "percent"),
+    ("Shifter", "Delay Feedback"): ("Delay_Feedback", 0, 1, "fraction"),
+    ("Shifter", "Dry/Wet"): ("Global_DryWet", 0, 1, "wet fraction"),
 }
 for bank in "AB":
     for band in range(8):
@@ -162,7 +189,10 @@ def resolve(d, name, original):
                     "macro",
                     dict(original=original),
                 )
-    require((d.tag, name) in PARAMS, "Choose a supported device control")
+    require(
+        (d.tag, name) in PARAMS,
+        "No verified saved units for this control. Map it to a Rack Macro to automate it",
+    )
     tag, low, high, unit = PARAMS[d.tag, name]
     return d.find(tag), low, high, unit, {}
 

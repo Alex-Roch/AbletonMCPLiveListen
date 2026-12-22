@@ -38,7 +38,7 @@ Checked in Live 12.4 on a 20-track copy. See the [listening log](../LISTENING.md
 
 **Chords.** Any `notes` list accepts a list of pitches in the first position, such as `[[57,60,64,67],0,4,80]`.
 
-**Repeat a section.** `{"op":"copy","bar":1,"bars":8,"to_bar":9,"times":2}` copies bars 1-8 to 9-16 and 17-24 for MIDI and audio on every track. Limit it with `tracks`. Destinations must be empty, and a clip crossing the edge of the section stops the plan. Clip envelopes come along. Track automation does not. Frozen tracks can be copied and stay frozen.
+**Repeat a section.** `{"op":"copy","bar":1,"bars":8,"to_bar":9,"times":2}` copies bars 1-8 to 9-16 and 17-24 for MIDI and audio on every track. Limit it with `tracks`. Destinations must be empty. Clips crossing the edge of the section stop the plan, which names them all. Set `"crossing":"skip"` to copy the rest and get those listed under `left_out`. Clip envelopes come along. Track automation does not. Frozen tracks can be copied and stay frozen.
 
 **Names and displayed values.** `track` accepts a unique track name. In `controls`, `index` is optional when the name is unique, and `"display":"800 Hz"` can replace `value`. Volume, pan and sends accept text such as `"-6 dB"` or `"25L"`. Plug-ins with unusual displays still need raw values.
 
@@ -105,7 +105,7 @@ These example operations add a quiet response on the study's Operator chain. Ada
 ```
 
 - All numeric inputs refer to the **pre-batch track order**. Live inserts each duplicate immediately after its source. Further clones of the same source go closest to it. Use aliases in that batch. Read the returned final indices and refresh the overview before later operations.
-- Start stopped with the source and all children disarmed and unsoloed. Stop Session playback and queued clips. `inspect_set(track=...)` includes the selected track's Session clips, freeze state and parent, plus descendant indices for groups. Returns and Main are outside the numbered track list.
+- Start stopped with the source and all children disarmed and unsoloed. Stop Session playback and queued clips. `inspect_set(track=...)` includes the selected track's Session clips, freeze state and parent, plus descendant indices for groups. It also lists each distinct audio file once under `files`, and every audio clip's `file` is an index into that list. Returns and Main are outside the numbered track list.
 - `clips` applies to both Arrangement and Session by default. Override `session_clips` with `all` or `empty` to separate them. Emptying affects only the corresponding clips and clip envelopes on the duplicate. The native chain, mixer, routing and track automation are retained. Audio clips share media. Frozen tracks and groups containing them require full copies and stay frozen. Unfreeze the copy in Live for MIDI or device edits.
 - For a group, address copied members by mapping aliases to their **original absolute track indices**. The example below copies tracks 11–14, including the subgroup at 13, keeps Session slots and writes to the cloned child of that subgroup. Substitute your own indices and notes. This is one `operations` array for `compose_batch`.
 
@@ -160,7 +160,7 @@ Finish any A/B or level-matched listening **before** submitting a decision. Both
 
 The latest context, current winning take and active baseline can overlap. Once a take is superseded, its eligible raw recording, range and tail copies can be deleted. Both matched files are temporary. Decision notes, measurements, checksums, MIDI and rollback data stay on disk. Old take IDs may refer to released audio. Capture again if needed.
 
-AMLL records ownership at capture time. It checks the project boundary, newly saved Sets, visible Arrangement and Session clips, take lanes and nested Simpler sources. It checks file identity and SHA-256 under an exclusive Windows handle before deletion. Busy, changed, linked or referenced files are left in place. The `cleanup` result reports bytes freed, skipped files or a deferred check. Previous installations' recordings, imported samples and MRecorder files are outside this policy. Interrupted operations and uncertain files can still need manual review.
+AMLL records ownership at capture time. It checks the project boundary, newly saved Sets, visible Arrangement and Session clips, take lanes and nested Simpler sources. It checks file identity and SHA-256 under an exclusive Windows handle before deletion. Busy, changed, linked or referenced files are left in place. The `cleanup` result reports bytes freed, skipped files or a deferred check. A deferred check gives its reason. The new take is still good, only older audio stays on disk. Previous installations' recordings, imported samples and MRecorder files are outside this policy. Interrupted operations and uncertain files can still need manual review.
 
 Keep hands off Live while AMLL works. Live's Undo history, unrelated projects and opaque plug-in state cannot be fully inspected. Avoid reusing temporary recordings as project media. To retain all future audio, add `AMLL_KEEP_AUDIO = '1'` inside the existing MCP `env` table and start a fresh Codex session. The storage cap still applies.
 
@@ -521,7 +521,7 @@ After the version opens, call `compare_expression(session,ticket)`. Hear both ta
 
 ### Beat-accurate breakpoints on existing devices
 
-Supported top-level controls include Utility Output and Balance, Reverb Dry/Wet, Predelay, Decay Time, Room Size and Stereo Image, and Operator Filter Freq and Filter Res. EQ Eight has both banks of frequency, gain and Q plus Output and Scale. Chorus-Ensemble includes Rate, Amount, Feedback, HP Freq, Width, Warmth, Output and Dry/Wet. Multiband Dynamics includes crossovers, time scaling, amount, output and per-band gains, thresholds and timing. A band can be switched off or inactive in the current mode even when Live exposes a parameter. Confirm the effect by ear.
+Supported top-level controls include Utility Output and Balance, Reverb Dry/Wet, Predelay, Decay Time, Room Size and Stereo Image, and Operator Filter Freq and Filter Res. EQ Eight has both banks of frequency, gain and Q plus Output and Scale. Chorus-Ensemble includes Rate, Amount, Feedback, HP Freq, Width, Warmth, Output and Dry/Wet. Multiband Dynamics includes crossovers, time scaling, amount, output and per-band gains, thresholds and timing. Echo includes Feedback up to 100%, Dry Wet, Input Gain, Output, both filter frequencies, Reverb, Noise, Wobble, modulation amounts and Stereo Width. Utility adds Mid/Side Balance and Bass Freq. Auto Pan has Amount and Frequency, Glue Compressor has Threshold and Dry/Wet, Overdrive has Filter Freq, Drive, Tone and Dry/Wet, and Shifter has Delay Feedback and Dry/Wet. A band can be switched off or inactive in the current mode even when Live exposes a parameter. Confirm the effect by ear.
 
 #### Working with an unfamiliar plug-in
 

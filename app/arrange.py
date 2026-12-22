@@ -6,7 +6,7 @@ from MCP_Server import extended_tools as upstream
 
 import edits
 import track_ops
-from bridge import CLIP, settle
+from bridge import CLIP, changes, settle
 from listening import require
 
 EPS = 1e-6
@@ -14,20 +14,23 @@ BATCH = 24
 
 
 def inside(clips, span, label, measure):
-    """Clips fully within the section. A clip crossing an edge would be truncated."""
-    found = []
+    """Clips fully within the section, and those crossing an edge.
+
+    Copying a crossing clip would truncate it, so the caller has to decide.
+    """
+    found, crossing = [], []
     for c in clips:
         if c["end_time"] <= span.start + EPS or c["start_time"] >= span.end - EPS:
             continue
-        require(
-            c["start_time"] >= span.start - EPS and c["end_time"] <= span.end + EPS,
-            f"Clip '{c['name']}' on {label} spans bars {c['start_time'] / measure + 1:g} to "
-            f"{c['end_time'] / measure + 1:g} and crosses the section edge. "
-            "Widen the section to include it or leave that track out.",
-        )
         require(c["is_recording"] is False, f"Clip on {label} is recording")
-        found.append(c)
-    return found
+        if c["start_time"] >= span.start - EPS and c["end_time"] <= span.end + EPS:
+            found.append(c)
+        else:
+            crossing.append(
+                f"'{c['name']}' on {label} (bars {c['start_time'] / measure + 1:g} to "
+                f"{c['end_time'] / measure + 1:g})"
+            )
+    return found, crossing
 
 
 def read(b, track_id):
@@ -53,15 +56,35 @@ def shape(clip):
     return data
 
 
-def alike(source, copy):
-    """Equal content. Live rounds the times of unwarped audio, held in seconds."""
+def heard_until(clip, tempo):
+    """Seconds into its file where an unwarped clip stops playing."""
+    pitch = [clip["content"].get(k) for k in ("pitch_coarse", "pitch_fine")]
+    if clip.get("looping") is not False or not all(
+        type(n) in (int, float) for n in pitch
+    ):
+        return math.inf
+    # Transposing unwarped audio changes its speed, as on a tape.
+    speed = 2 ** ((pitch[0] + pitch[1] / 100) / 12)
+    beats = clip["end_time"] - clip["start_time"]
+    return max(clip["loop_start"], clip["start_marker"]) + beats * 60 / tempo * speed
+
+
+def differences(source, copy, tempo):
+    """What a copy changed, ignoring what Live does to unwarped audio.
+
+    Its times are in seconds and get rounded. After a tempo change the stored
+    end can also lie past the point where the clip stops in the Arrangement.
+    Live trims that in a copy. Nobody hears it, so both ends only have to reach
+    the audible part.
+    """
     a, b = shape(source), shape(copy)
     if unwarped(source):
         for k in ("loop_start", "loop_end", "start_marker", "end_marker"):
-            x, y = a.pop(k), b.pop(k)
-            if not math.isclose(x, y, rel_tol=1e-6, abs_tol=2e-5):
-                return False
-    return a == b
+            if math.isclose(a[k], b[k], rel_tol=1e-6, abs_tol=2e-5) or (
+                k == "loop_end" and min(a[k], b[k]) >= heard_until(source, tempo) - 2e-5
+            ):
+                b[k] = a[k]
+    return list(changes(a, b))
 
 
 def unwarped(clip):
@@ -112,6 +135,7 @@ def duplicate(b, step):
     spec, before = step["spec"], step["before"]
     track = before["track"]["$id"]
     old = {c["$id"]: c for c in before["clips"]}
+    tempo = b.song()["tempo"]
     jobs = [
         (s, s["start"] + shift) for shift in spec["shifts"] for s in spec["sources"]
     ]
@@ -151,12 +175,14 @@ def duplicate(b, step):
             strict=True,
         ):
             source = old[s["id"]]
+            odd = differences(source, c, tempo)
             require(
                 abs(c["start_time"] - at) < EPS
                 and abs(c["end_time"] - at - (s["end"] - s["start"]))
                 < (1e-4 if unwarped(source) else EPS)
-                and alike(source, c),
-                f"Copy of '{source['name']}' does not match its source",
+                and not odd,
+                f"Copy of '{source['name']}' does not match its source. "
+                + "; ".join(odd[:3]),
             )
     except BaseException:
         # Leave nothing half-copied. Only clips that were not there before.

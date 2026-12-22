@@ -1594,7 +1594,10 @@ async def hear(
                 "Audio released or missing. Listen again for a fresh take.",
             )
             duration = sf.info(path).duration
-            require(0 <= offset < duration, "Invalid offset")
+            require(
+                0 <= offset < duration,
+                f"This take plays {duration:.2f} s. Choose an offset from 0 to below that",
+            )
             if delivered:
                 require(duration == delivered[0][1], "Different take durations")
             audio.extend(

@@ -4,7 +4,7 @@ from MCP_Server import extended_tools as upstream
 
 import edits
 import samplers
-from bridge import check_copy
+from bridge import CONTROL, check_copy, steady, still
 from listening import digest, require, save
 
 
@@ -73,44 +73,57 @@ def inspect_track(b, index):
             )
             for t in members[1:]
         ]
-    slots = b.get(edits.ref(info) + " clip_slots", "has_clip")
-    occupied = [(i, t) for i, t in enumerate(slots) if t["has_clip"] is True]
+    path = edits.ref(info) + " clip_slots"
+    (slots,) = b.read_many([(path, "has_clip")], [" clip_slots"])
+    occupied = [i for i, t in enumerate(slots) if t["has_clip"] is True]
     info["session_clips"] = [
         dict(slot=i, **clip)
-        for (i, _), clip in zip(
+        for i, clip in zip(
             occupied,
             b.read_many(
                 [
                     (
-                        edits.ref(t) + " clip",
+                        f"{path} {i} clip",
                         "name is_midi_clip is_recording is_playing is_triggered",
                     )
-                    for _, t in occupied
+                    for i in occupied
                 ]
             ),
             strict=True,
         )
     ]
+    # Each distinct file once, so a clip leads straight to a sample worth reusing.
+    audio = [c for c in info["clips"] if c["is_midi_clip"] is False]
+    files = {}
+    for clip, source in zip(
+        audio, b.read_many([(edits.ref(c), "file_path") for c in audio]), strict=True
+    ):
+        path = source.get("file_path")
+        if isinstance(path, str):
+            clip["file"] = files.setdefault(path, len(files))
+    if files:
+        info["files"] = list(files)
     return info
 
 
 def slot_data(b, row):
-    slots = b.get(edits.ref(row) + " clip_slots", "has_clip has_stop_button")
+    path = edits.ref(row) + " clip_slots"
+    (slots,) = b.read_many([(path, "has_clip has_stop_button")], [" clip_slots"])
     require(
         all(type(slot.get("has_clip")) is bool for slot in slots),
         "Unknown Session slot state",
     )
-    occupied = [(i, s) for i, s in enumerate(slots) if s["has_clip"]]
+    occupied = [i for i, s in enumerate(slots) if s["has_clip"]]
     clips = b.read_many(
         [
             (
-                edits.ref(s) + " clip",
+                f"{path} {i} clip",
                 "name color_index muted start_marker end_marker loop_start loop_end looping is_midi_clip is_recording is_playing is_triggered launch_mode launch_quantization",
             )
-            for _, s in occupied
+            for i in occupied
         ]
     )
-    for (i, _), clip in zip(occupied, clips, strict=True):
+    for i, clip in zip(occupied, clips, strict=True):
         require(
             all(
                 clip.get(k) is False
@@ -229,15 +242,19 @@ def describe(b, index, row):
     require(row["$id"] == info["$id"], "Track list changed")
     path = edits.ref(row)
     jobs = [
-        (d, "parameters", edits.ref(d) + " parameters", "name value automation_state")
+        (d, "parameters", edits.ref(d) + " parameters", "name " + CONTROL)
         for d in info["devices"]
     ]
     jobs.extend(
-        (info, key, path + " mixer_device " + key, "value automation_state")
+        (info, key, path + " mixer_device " + key, CONTROL)
         for key in ("volume", "panning")
     )
     b.populate(jobs)
     samplers.fingerprint_samples(b, [info])
+    for control in (info["volume"], info["panning"], *info["sends"]):
+        still(control)
+    for device in info["devices"]:
+        steady(device)
     banks = optional_envelopes(info["devices"])
     clips = info.pop("clips")
     require(all(c["is_recording"] is False for c in clips), "Recording clip")

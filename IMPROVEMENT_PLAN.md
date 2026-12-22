@@ -133,6 +133,26 @@ In Live, on a 20-track Set with 15 steps:
 | 4.3 `rollback` without a ticket | Built, checked in Live |
 | 4.4 Empty, unsaved Set | Not built. Needs Live |
 
+### After the first real remix
+
+An agent tried AMLL on a 34-track song and could not edit anything. Its feedback led to these changes. Measurements are in the [listening log](LISTENING.md#a-plug-in-heavy-song).
+
+| Feedback | Change |
+|---|---|
+| Every edit failed with `Incomplete Live batch` | Fixed. Songs with more than 4,096 device controls now scan |
+| Not reported, found while checking the fix: rollback refused in Sets with a Max LFO | Fixed. Values driven by a Macro or modulator are ignored |
+| Not reported, found the same way: section copies refused after a tempo change, or over one clip at the edge | Fixed. Unheard ends may differ, and `"crossing":"skip"` leaves edge-crossing clips out |
+| Errors gave no cause | A refused read names the path and Live's reason. A changed Set names what changed |
+| Cleanup said only `CheckFailed` | Same cause, fixed. A deferred cleanup now gives its reason |
+| No detail while Live restarted | Says that Live is not answering and what to do next |
+| `capture_s` read as playable length | Results include `audio_s`. `hear` states the length when the offset is too large |
+| No sample paths in a track's clip list | `inspect_set(track=...)` lists each file once |
+| Echo Feedback and Dry Wet could not be automated | Added with 23 other stock controls. Matched to a saved file, not yet written in Live |
+| Unclear `sampler_info` and tempo refusals | Reworded |
+| Two different counts of full-scale samples | `measure` now states its threshold |
+
+`prepare_remix` still takes about 20 s on this song. That has not been looked into.
+
 ## Sources
 
 - [Anthropic: Writing tools for agents](https://www.anthropic.com/engineering/writing-tools-for-agents), on choosing tools, returning useful context and token-efficient responses

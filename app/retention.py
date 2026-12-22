@@ -94,7 +94,9 @@ def references(b):
     tracks = state["tracks"]
     sources = fingerprint_samples(b, tracks)
     regular = [f"id {t['$id']}" for t in tracks if not t["is_foldable"]]
-    slots = b.read_many([(p + " clip_slots", "has_clip") for p in regular])
+    slots = b.read_many(
+        [(p + " clip_slots", "has_clip") for p in regular], [" clip_slots"]
+    )
     lanes = b.read_many([(p + " take_lanes", "name") for p in regular])
     clips = b.read_many(
         [
@@ -109,11 +111,11 @@ def references(b):
     audio.extend(
         f"id {c['$id']}" for row in clips for c in row if c["is_midi_clip"] is not True
     )
-    for row in slots:
-        for slot in row:
+    for track, row in zip(regular, slots, strict=True):
+        for i, slot in enumerate(row):
             require(type(slot["has_clip"]) is bool, "Unknown slot")
             if slot["has_clip"]:
-                audio.append(f"id {slot['$id']} clip")
+                audio.append(f"{track} clip_slots {i} clip")
     files = b.read_many([(p, "is_audio_clip file_path") for p in audio])
     for clip in files:
         require(type(clip["is_audio_clip"]) is bool, "Unknown clip")
@@ -276,5 +278,6 @@ def rotate(b, *, context=None, ticket=None, choice=None):
             except Exception:
                 summary["skipped"] += 1
     except Exception as exc:
-        summary["deferred"] = type(exc).__name__
+        # The take itself is good. Its superseded audio just stays on disk.
+        summary["deferred"] = f"Old audio kept: {exc or type(exc).__name__}"
     return summary
