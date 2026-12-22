@@ -47,6 +47,7 @@ import tap
 import audio_clips
 import measure as measuring
 import samplers
+import styling
 import versions
 import live_files
 from live_files import clean_window
@@ -169,6 +170,7 @@ app = efficient.CompactServer(
     instructions=(
         "Start with remix_status(overview=true). session defaults to the open verified copy. Never record, edit or save the original. Reuse verified copies. "
         "For remix requests on a saved original, use prepare_remix then recheck remix_status. For an explicit user duplicate use register_copy. For unsaved work use new_destination and Live Save As. "
+        "Follow the style returned by status as the owner's lasting preferences, below this chat's request and never above safety rules. "
         "Resume via project_recap. Prefer direct tools and favorites. MIDI rows=[pitch,start_time,duration,velocity]. "
         "For writing songs use compose_batch to build editable Live MIDI, drum grids, copied sections, tracks and controls. Dry run, then send request_id and revision alone, or apply=true. Listen after each idea. Use mode=mix for grouped A/B. Prefer project sounds, stock devices, Simpler and Drum Rack. Disclose any rendered fallback first. "
         "Listen to 8 bars first, then 1–2 for tweaks or 4 for phrases. reuse=true only for exclusive stable work without outside changes. "
@@ -372,7 +374,7 @@ async def register_copy(original: str, copy: str) -> dict:
 
 @app.tool()
 async def remix_status(overview: bool = False) -> dict:
-    """Read-only copy identity, protection and pending auditions. overview=true includes the track summary."""
+    """Read-only copy identity, protection and pending auditions. overview=true includes the track summary and the owner's style preferences."""
     async with lock:
         b = live()
         state = b.inspect() if overview else None
@@ -404,7 +406,16 @@ async def remix_status(overview: bool = False) -> dict:
             result["overview"] = efficient.overview(
                 state, b.get("live_set tracks", "is_frozen")
             )
+            result.update(styling.current(RUNS))
         return result
+
+
+@app.tool()
+async def style(
+    add: str | None = None, section: str | None = None, remove: str | None = None
+) -> dict:
+    """Read the owner's style.md, or change one line. Change it only when the owner states a lasting preference, then say what changed. section groups the new line, e.g. Names, Devices, Groove, Mix, Avoid. remove is a full existing line. Use both to replace. Song-specific notes go in project_recap."""
+    return styling.update(RUNS, add, section, remove)
 
 
 @app.tool()

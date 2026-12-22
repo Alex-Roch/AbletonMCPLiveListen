@@ -1,6 +1,6 @@
 # Improvement plan 2: from working edits to better music
 
-Status: proposal. No code has changed. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
+Status: 1.1 is built. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
 
 It draws on three sources: the agent's notes from a full remix, the owner's listening review, and a read-only comparison of the saved remix with its original. Song, track and sample names are left out.
 
@@ -12,7 +12,7 @@ Five changes matter most:
 
 1. **A style file** that carries the owner's preferences into every session.
 2. **A song map** showing what plays where, what is muted, and which track drives the sidechain.
-3. **Groove tools** with real velocity range, plus a warning when bass misses the beat.
+3. **Groove tools** with real velocity range. Rules that depend on genre, such as bass landing on beat 1, live in the style file.
 4. **A mix report** that measures each track, because current audio models judge level poorly.
 5. **A handover check** that finds loose ends before the agent says it is finished.
 
@@ -20,7 +20,7 @@ Five changes matter most:
 
 | Review point | What the file shows | Where the fix belongs |
 | --- | --- | --- |
-| Bass is off time | All 12 bass clips start 0.15 to 0.25 beats late (56 to 94 ms). 115 of 164 bass notes are off the 16th grid. Every drum note is on it. The original bass is fully on the grid and starts on beat 1. | The agent did this on purpose to clear the kick. AMLL should have pointed out the mismatch. |
+| Bass is off time | All 12 bass clips start 0.15 to 0.25 beats late (56 to 94 ms). 115 of 164 bass notes are off the 16th grid. Every drum note is on it. The original bass is fully on the grid and starts on beat 1. | The agent did this on purpose to clear the kick. Style file. Many genres place bass off the beat, so AMLL should not judge it. |
 | Sidechain left off | The ducker is off and its trigger, the original kick track, is muted. **The new bass tracks also sit outside the group that the ducker processes**, so turning it on would not have ducked them. | AMLL. It creates tracks at the end of the Set and says nothing about ducking. |
 | Hats lack movement | The grid offers only three velocities: 55, 90 and 115. Every ghost shaker hit in the song is exactly 55. | AMLL. The tool limited the result. |
 | Shaker is loud and sharp | Its pad was raised by 4 dB after a two-bar comparison in the second drop. The original shaker was not playing there, but it is stacked with the new one in the first drop. | AMLL needs per-track levels and a comparison between sections. |
@@ -57,7 +57,7 @@ These decide the sidechain design. They run on a scratch Set, not a song.
 **1.1 `style.md`.** One plain text file next to the remix copies, outside this repository.
 
 - Sections: Names, Devices I rely on, Mix, Groove, Avoid.
-- Limit of about 2,000 characters. It is sent once per session, when a song is prepared or resumed.
+- Limit of 3,000 characters. It is sent with `remix_status(overview=true)`, the first call of a session.
 - The owner edits it freely. The agent adds a line only when the owner states a lasting preference, and says what it added.
 - It guides musical choices. It cannot loosen the safety rules.
 
@@ -66,7 +66,7 @@ These decide the sidechain design. They run on a scratch Set, not a song.
 - source devices that were on and are now off, with ducking devices first
 - muted leftovers, and layers in one drop but missing from its repeat
 - new tracks that bypass the group processing their role had before
-- bass entries that miss the beat
+- any line in the style file that the agent has not met or explained
 - names with no recognisable role
 - whole-song loudness and true peak
 
@@ -97,19 +97,13 @@ It reports and never blocks, because each item may be deliberate. The agent fixe
 
 **3.1 More expressive grids.** Accept digits 1 to 9 as velocity levels, keeping `x`, `X` and `o`. Add an optional repeating accent pattern and small, repeatable velocity variation per row. Default output does not change.
 
-**3.2 Timing advice.** `compose_batch` adds a short note when:
-
-- a bass part starts just after a downbeat that the original bass hits
-- most of a part is off the grid while the drums are on it
-- a long row has only one velocity
-
-These are notes, not refusals. An agent wanting a late feel can say so and the note goes away.
+**3.2 Timing stays a preference.** Bass that avoids beat 1 is normal in house, dubstep and other styles, so AMLL gives no general warning about it. An owner who wants bass on the beat says so in the style file. If the agent still misses it, a measured check can follow, off by default and switched on from that file.
 
 **3.3 Precise note errors.** Name the pitch, the beat and the note it collides with, and list every problem at once.
 
 **3.4 Compare several sounds.** Audition up to four options for one part, matched in loudness. The song's own instrument playing the new notes is always one of them. Return each option's starting level, and flag a bass that is close to a pure sine.
 
-**3.5 Skill.** Put bass on the beat and let the ducker clear the kick. Do not switch between half time and full time without a section to develop it. Lead into a drop with a fill that uses the main kit. Audition the source bass first.
+**3.5 Skill.** Follow the style file for bass placement. If the song has a ducker, let it clear the kick before moving notes. Do not switch between half time and full time without a section to develop it. Lead into a drop with a fill that uses the main kit. Audition the source bass first.
 
 ### Phase 4: Mix and listening
 
@@ -140,8 +134,8 @@ Order: Phase 0, then 1, 2, 3, 4, 5. The version check from Phase 5 and the small
 
 | Check | Target |
 | --- | --- |
-| `finish_check` on the finished remix | Finds the disabled ducker, muted trigger, bypassed group, late bass entries, muted leftovers and four missing layers |
-| `finish_check` on the untouched original | No false alarm about ducking or bass timing |
+| `finish_check` on the finished remix | Finds the disabled ducker, muted trigger, bypassed group, muted leftovers and four missing layers |
+| `finish_check` on the untouched original | No false alarm about ducking |
 | Song map of the 37-track remix | Under about 1,500 tokens |
 | New kick with the owner's ducker | Level dips on every new kick, shown by measurement |
 | Existing grids | Produce exactly the same notes as today |

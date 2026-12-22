@@ -3,8 +3,11 @@
 
 import asyncio
 import json
+import shutil
+import subprocess
 import uuid
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,6 +21,7 @@ import composition
 import efficient
 import envelopes
 import retention
+import styling
 import track_ops
 import units
 from bridge import Bridge, changes
@@ -564,3 +568,118 @@ def test_copy_can_skip_clips_crossing_the_edge(session):
     assert spans(b, lead) == [(0, 8), (8, 12), (36, 40)]
     assert call("rollback", ticket=result["ticket"])["verified"]
     assert b.fingerprint() == stamp
+
+
+def test_style_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "RUNS", tmp_path / "runs")
+    path = tmp_path / "runs" / "style.md"
+
+    def style(**kw):
+        return json.loads(asyncio.run(api.app.call_tool("style", kw)).content[0].text)
+
+    # Status stays quiet and creates nothing until there is something to say.
+    assert styling.current(tmp_path / "runs") == {} and not path.exists()
+    first = style()
+    assert first == dict(path=str(path), style="")
+    assert path.read_bytes() == styling.TEMPLATE.read_bytes()
+    assert styling.current(tmp_path / "runs") == {}
+
+    style(add="- Bass lands on  beat 1", section="groove")
+    style(add="Name the sub Sub", section="Names")
+    style(add="Name the sub Sub")
+    text = style(add="Loud intro", section="Extras")["style"]
+    assert text == (
+        "## Names\n- Name the sub Sub\n## Groove\n- Bass lands on beat 1\n"
+        "## Extras\n- Loud intro"
+    )
+    replaced = style(remove="- Bass lands on beat 1", add="Bass may avoid beat 1")
+    assert "## Groove\n- Bass may avoid beat 1\n" in replaced["style"]
+    assert "Loud" not in style(remove="loud intro")["style"]
+    assert "Examples to copy" in path.read_text(encoding="utf8")
+    before = path.read_bytes()
+    for bad, message in (
+        (dict(remove="Not there"), "0 lines match"),
+        (dict(remove=""), "0 lines match"),
+        (dict(remove="## Names"), "0 lines match"),
+        (dict(add=" "), "one short preference"),
+        (dict(add="x" * 241), "one short preference"),
+        (dict(add="hidden <!--"), "one short preference"),
+    ):
+        with pytest.raises(ToolError, match=message):
+            style(**bad)
+    assert path.read_bytes() == before
+    assert [p.name for p in path.parent.iterdir()] == ["style.md"]
+
+
+def test_style_keeps_owner_edits(tmp_path):
+    path = tmp_path / "style.md"
+    # Notepad: a byte order mark, Windows line ends and a section commented out.
+    path.write_bytes(
+        "\ufeff# Mine\r\n\r\nKeep it warm é\r\n<!--\r\n## Mix\r\n- Old rule\r\n-->\r\n"
+        "## Names\r\n* Sub\r\n\r\n## Avoid\r\n".encode()
+    )
+    assert styling.current(tmp_path) == dict(style="Keep it warm é\n## Names\n* Sub")
+    with pytest.raises(RuntimeError, match="0 lines match"):
+        styling.update(tmp_path, remove="Old rule")
+    styling.update(tmp_path, add="Reese", section="Names")
+    out = styling.update(tmp_path, add="Quiet shaker", section="Mix")["style"]
+    assert out.endswith("* Sub\n- Reese\n## Mix\n- Quiet shaker")
+    raw = path.read_bytes()
+    assert b"- Old rule\r\n-->\r\n## Names\r\n* Sub\r\n- Reese\r\n\r\n## Avoid" in raw
+    assert raw.count(b"\n") == raw.count(b"\r\n")
+
+    path.write_text("\n".join(f"- line {i} " + "x" * 90 for i in range(40)))
+    cut = styling.current(tmp_path)["style"]
+    assert len(cut) < styling.LIMIT + 90 and "Cut at 3000" in cut
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError, match="would pass 3000"):
+        styling.update(tmp_path, add="One more")
+    assert path.read_bytes() == before
+    styling.update(tmp_path, remove="line 3 " + "x" * 90)
+    path.write_bytes(b"- caf\xe9")
+    assert "UTF-8" in styling.current(tmp_path)["style_problem"]
+
+
+def test_status_sends_style_with_overview_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "RUNS", tmp_path)
+    (tmp_path / "style.md").write_text("## Names\n- Sub\n")
+
+    class Live:
+        def song(self):
+            return dict(file_path="")
+
+        def inspect(self):
+            return dict(song=self.song())
+
+        def get(self, *args):
+            return []
+
+    monkeypatch.setattr(api, "live", Live)
+    monkeypatch.setattr(efficient, "overview", lambda *a: {})
+    assert "style" not in asyncio.run(api.remix_status())
+    status = asyncio.run(api.remix_status(overview=True))
+    assert status["style"] == "## Names\n- Sub" and status["protected"]
+
+
+def test_personal_style_stays_out_of_git():
+    root = Path(api.__file__).resolve().parent.parent
+    if not (root / ".git").exists() or not shutil.which("git"):
+        pytest.skip("Not a Git checkout")
+
+    def ignored(name):
+        return not subprocess.run(
+            ["git", "check-ignore", "-q", "--no-index", name], cwd=root
+        ).returncode
+
+    for name in ("style.md", "app/style.md", "docs/Style.md", "style - Copy.md"):
+        assert ignored(name), name
+    assert ignored("work/sessions/style.md")
+    assert not ignored("app/style-template.md")
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.split("\n")
+    assert [n for n in tracked if Path(n).name.lower().startswith("style")] in (
+        [],
+        ["app/style-template.md"],
+    )
+    assert styling.brief(styling.TEMPLATE.read_text(encoding="utf8")) == ""

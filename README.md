@@ -36,6 +36,12 @@ Open a saved song, stop playback and ask for what you want:
 
 The agent makes a sibling copy such as `Song Remix-8c4d9012.als` and opens it. Opening another Set clears Live's Undo history, so save first.
 
+## Teach it your style
+
+Tell the agent what you always want, such as "always call the sub Sub" or "bass lands on beat 1 in my songs", and ask it to remember. AMLL keeps these lines in `style.md`, beside your remix copies in `Documents\Ableton\Remix Copies`, and the agent reads them at the start of each session. You can also edit the file in Notepad.
+
+The file stays out of this repository. Its contents are sent to your AI agent, so leave out anything private.
+
 ## While it works
 
 - Keep your hands off Live while it records or writes. It stops if it notices a change it did not make.
@@ -48,6 +54,6 @@ The agent makes a sibling copy such as `Song Remix-8c4d9012.als` and opens it. O
 
 - [Reference](docs/REFERENCE.md): every tool, limits, samplers, Serum 2, automation, plug-ins and recovery
 - [Listening log](LISTENING.md): what has been tested in Live, with timings
-- [Improvement plan](IMPROVEMENT_PLAN.md): what is changing and why
+- [Improvement plan](IMPROVEMENT_PLAN.md) and [the next one](IMPROVEMENT_PLAN_2.md): what is changing and why
 
 Built on [ableton-live-mcp](https://github.com/CanArslanDev/ableton-live-mcp) and parts of [wstierhout/ableton-live-mcp](https://github.com/wstierhout/ableton-live-mcp). See the [upstream](UPSTREAM-LICENSE.txt) and [wstierhout](WSTIERHOUT-LICENSE.txt) notices.

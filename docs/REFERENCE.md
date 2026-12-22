@@ -180,13 +180,26 @@ Keep hands off Live while AMLL works. Live's Undo history, unrelated projects an
 - Reuse defaults off. Calling `remix_status` clears the cache. Refresh after any human input, reload, patch change, sample replacement or uncertainty. The bridge cannot detect every nested control, free-running device, external signal, plug-in edit or envelope. Visible MIDI chance, velocity deviation and overridden automation disable reuse. A checked fingerprint still guards each edit.
 - Start with eight bars, one or two for a detail, four for a phrase or transition and longer for a section review. Batch a new instrument or preset and its MIDI in the same trial. No new screenshots are needed for ordinary direct edits.
 
+### Lasting preferences
+
+`style.md` holds the owner's preferences for every song: names, devices to keep, groove, mix habits and things to avoid. It sits in the `AMLL_RUNS` folder, which Setup points at `Documents\Ableton\Remix Copies`. Without `AMLL_RUNS` it sits in `work\sessions`.
+
+- `remix_status(overview=true)` returns it as `style`. Comments and empty sections are left out, and nothing is added when there is no file.
+- `style()` returns the path and text. The first call creates the file from [the template](../app/style-template.md).
+- `style(add="Bass lands on beat 1", section="Groove")` adds one line. `remove` takes one full existing line, and both together replace it. Every other line stays as written.
+- Up to 3,000 characters are sent. A line can have 240.
+
+These are preferences for the agent, not checks that AMLL enforces. Genre-dependent rules, such as where the bass lands, belong here and not in AMLL itself. A request in the chat takes priority, and nothing in the file changes how originals are protected. Use the `brief` in `project_recap` for notes about one song.
+
+Git ignores `style.md` and its copies anywhere in this checkout. The template is the only version that belongs in the repository. A file renamed to something else, or added with `git add -f`, is not covered.
+
 ### Smaller responses and tool lists
 
 Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, display string and availability. Add `query="Transpose"` for a known control. Omit `brief` for bounds, quantization and automation state. Paged numbers omit redundant decimal zeros. No fractional values are rounded.
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 57-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 25 tools covering copy protection, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 58-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 26 tools covering copy protection, lasting preferences, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 

@@ -17,3 +17,6 @@
 *.toml
 *.zip
 .DS_Store
+# Personal preferences. Only the blank template is public.
+[Ss][Tt][Yy][Ll][Ee]*.[Mm][Dd]*
+!/app/style-template.md
