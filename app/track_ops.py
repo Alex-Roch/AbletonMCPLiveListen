@@ -62,6 +62,12 @@ def inspect_track(b, index):
     require(members[0]["$id"] == info["$id"], "Track list changed")
     info["is_frozen"] = members[0]["is_frozen"]
     info["group_track"] = members[0]["group_track"]
+    mixer = edits.ref(info) + " mixer_device "
+    volume, pan = b.read_many(
+        [(mixer + "volume", "value $display"), (mixer + "panning", "value $display")]
+    )
+    info["volume"] = volume.get("$display", volume["value"])
+    info["pan"] = pan.get("$display", pan["value"])
     if len(members) > 1:
         indices = {t["$id"]: index + i for i, t in enumerate(members)}
         info["members"] = [

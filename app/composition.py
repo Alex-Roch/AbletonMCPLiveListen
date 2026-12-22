@@ -20,6 +20,7 @@ import efficient
 import note_edits
 import track_ops
 import arrange
+import handover
 import units
 from bridge import changes, check_copy, CLIP
 from listening import CheckFailed, Range, compare, digest, require, save
@@ -63,7 +64,6 @@ NoteInput = Annotated[
     BeforeValidator(
         note_row,
         json_schema_input_type=Note
-        | Annotated[list[float], Field(min_length=4, max_length=4)]
         | Annotated[list[float | list[int]], Field(min_length=4, max_length=4)],
     ),
 ]
@@ -126,6 +126,11 @@ class Setting(Operation):
     value: bool | int | float | str
 
 
+class Retire(Operation):
+    op: Literal["retire"]
+    track: Target
+
+
 class Parameter(Operation):
     index: Index | None = None
     name: str
@@ -173,7 +178,7 @@ class Copy(Section):
     crossing: Literal["refuse", "skip"] = "refuse"
 
 
-Step = Part | Patch | Setting | Controls | Effect | Clone | Send | Copy
+Step = Part | Patch | Setting | Retire | Controls | Effect | Clone | Send | Copy
 
 
 def grid_notes(grid, step, length):
@@ -392,7 +397,7 @@ def expand(b, song, operations, mode):
                 and tracks[origin].get("is_frozen") is True
             ):
                 require(
-                    isinstance(item, (Clone, Setting, Send)),
+                    isinstance(item, (Clone, Setting, Send, Retire)),
                     "Frozen track. Unfreeze the copy before editing devices or MIDI.",
                 )
             if isinstance(item, Clone):
@@ -597,6 +602,22 @@ def expand(b, song, operations, mode):
                 if not isinstance(target, str) or index in cloned:
                     address(b, dict(spec, track=cloned.get(index, index)))
                 out.append(spec)
+            elif isinstance(item, Retire):
+                require(isinstance(target, int), "Retire tracks the song already has")
+                require(
+                    not label.startswith(handover.OLD), f"{label} is already retired"
+                )
+                handover.check_retire(b, index)
+                for field, new in (
+                    ("mute", True),
+                    ("color_index", handover.GREY),
+                    ("name", (handover.OLD + label)[:64]),
+                ):
+                    spec = setting(
+                        Setting(op="set", track=index, field=field, value=new), index
+                    )
+                    address(b, spec)
+                    out.append(spec)
             elif isinstance(item, Effect):
                 require(item.effect in edits.EFFECTS, "Unsupported stock effect")
                 if isinstance(target, int):

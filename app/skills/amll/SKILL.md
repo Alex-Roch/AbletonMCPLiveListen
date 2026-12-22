@@ -38,7 +38,7 @@ For a new rhythmic sketch on a verified empty 4/4 copy with Operator, use these 
 ]
 ```
 
-For a remix, read the bass roots and sampler paths. Mute only the old rhythm voices using set with field mute and value true. Add a Drum Rack part with pads (note, name, path), a bass part and its controls together. Write separate clips for fills or repeats. Use patch by note ID for existing notes. Hear four bars, then check the landing. Keep the batch by leaving it in place or rollback(session,ticket) before further edits. Record the judgment in the response.
+For a remix, read the bass roots and sampler paths. Retire each track you replace with `{"op":"retire","track":"Old drums"}`, a whole group at once where you can. It mutes, greys and labels the track. Keep a track that triggers a sidechain and play the new kick there. Add a Drum Rack part with pads (note, name, path), a bass part and its controls together. Write separate clips for fills or repeats. Use patch by note ID for existing notes. Hear four bars, then check the landing. Keep the batch by leaving it in place or rollback(session,ticket) before further edits. Record the judgment in the response.
 
 To reuse a sound, put clone operations first in compose_batch. Inspect the source with inspect_set(track=...) for group members, Session clips and freeze state. For example, `{"op":"clone","track":9,"alias":"reply","name":"Soft echo","clips":"empty","automation":"preserve"}` copies a track with devices and track automation. Both Arrangement and Session clips follow clips="empty" or "all". Set session_clips separately if needed. Frozen tracks require all and stay frozen. For nested groups, member_aliases maps a new alias to the child's original track index. Clone parents first. Check the dry run. Numeric tracks use the pre-batch order. Target copies by alias, then refresh the overview and inspect controls on the clone.
 
@@ -46,6 +46,15 @@ Use listen_preview with solo=[9,13] to hear an interaction through Main temporar
 
 For a targeted comparison, inspect device_parameters first. Use try_parameter for one control, or compose_batch with mode="mix", bar=1, bars=2 and a controls operation for related changes. Give the exact device index and parameters with index, name and raw value. Check automation and units. For a hidden control use an exposed macro or Live Configure. Hear both sides via hear(session,ticket=...), then decision with choice, heard and confidence. Revert ambiguous changes. Review 8–16 bars at boundaries. Use save_remix only on the confirmed working copy.
 
+## Before you hand over
+
+- Name each new track by what it is first: "Sub", "Reese", "Drums / two-step". A creative word can follow.
+- Save, then call finish_check. It compares the copy with the original and lists what is still open: ducking that stopped, devices switched off, muted leftovers, layers missing from a repeat and unclear names. Fix each point, or tell the user why you left it. Check the style lines it returns as well.
+- If you retired tracks and the user has not asked to keep them, call remove_retired. It keeps a complete version beside the copy. Do this last, because earlier tickets stop working.
+- Hear the whole song once more, in parts of up to 16 bars. Finish with save_remix(from_start=true) and give the user the open points in your reply.
+
 ## Recovery
+
+If status returns restart_needed, stop and ask the user to quit and reopen the app.
 
 On timeout, repeat only the same request ID and plan. A historical result describes a past write. Recheck status and objects. On stale revision inspect the new state and preflight again. On an occupied range pick an empty span or patch the existing notes. If verified=false, read recovery. After verified restoration use a new ID for the corrected idea. If interrupted or partial, stop and inspect the ticket and Live copy before any further edits. Never use broad Undo.

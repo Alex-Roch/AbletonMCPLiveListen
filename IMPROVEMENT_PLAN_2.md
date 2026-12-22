@@ -1,6 +1,6 @@
 # Improvement plan 2: from working edits to better music
 
-Status: 1.1 is built. The rest is a proposal. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
+Status: Phase 1, the clearer errors (3.3), the small fixes (4.4) and the stale-version warning are built. The rest is a proposal, and Phase 0 has not been run yet. This follows `IMPROVEMENT_PLAN.md`, which made editing a large song possible.
 
 It draws on three sources: the agent's notes from a full remix, the owner's listening review, and a read-only comparison of the saved remix with its original. Song, track and sample names are left out.
 
@@ -68,7 +68,7 @@ These decide the sidechain design. They run on a scratch Set, not a song.
 - new tracks that bypass the group processing their role had before
 - any line in the style file that the agent has not met or explained
 - names with no recognisable role
-- whole-song loudness and true peak
+- whole-song loudness and true peak (waits for 4.2)
 
 It reports and never blocks, because each item may be deliberate. The agent fixes or explains each one, then returns playback to bar 1 and saves.
 

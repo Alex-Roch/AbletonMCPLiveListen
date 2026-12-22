@@ -72,9 +72,17 @@ def parameters(b, track, device):
     )
 
 
+NAMES = "C C# D D# E F F# G G# A A# B".split()
+
+
+def pitch(p):
+    return f"{NAMES[p % 12]}{p // 12 - 2} ({p})"
+
+
 def phrase(notes, length):
+    """Check a clip's notes and name every clash, so one retry is enough."""
     require(1 <= len(notes) <= 256, "Write 1 to 256 notes per phrase")
-    ends = {}
+    held, wrong = {}, []
     for n in sorted(notes, key=lambda n: n["start_time"]):
         p, v, t, d = (n[k] for k in ("pitch", "velocity", "start_time", "duration"))
         require(
@@ -83,12 +91,28 @@ def phrase(notes, length):
             and type(v) is int
             and 0 <= p <= 127
             and 1 <= v <= 127
-            and ends.get(p, 0) <= t
-            and d >= 1 / 960
-            and t + d <= length,
-            "Invalid, overlapping or out-of-clip note",
+            and t >= 0
+            and d >= 1 / 960,
+            "Invalid note. Use pitch 0-127, velocity 1-127, start 0 or later and a positive duration",
         )
-        ends[p] = t + d
+        began, end = held.get(p, (0, 0))
+        if t < end:
+            wrong.append(
+                f"{pitch(p)} at beat {t:g} starts before the one at {began:g} ends ({end:g})"
+            )
+        if t + d > length:
+            wrong.append(
+                f"{pitch(p)} at beat {t:g} ends at {t + d:g}, past the clip's {length:g}"
+            )
+        if t + d > end:
+            held[p] = (t, t + d)
+    more = f" and {len(wrong) - 6} more" if len(wrong) > 6 else ""
+    require(
+        not wrong,
+        "Overlapping or out-of-clip notes. Beats count from 0. "
+        + "; ".join(wrong[:6])
+        + more,
+    )
 
 
 def prepare(b, spec, span):

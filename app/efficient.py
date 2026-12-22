@@ -20,16 +20,16 @@ from bridge import check_copy
 reuse_enabled = ContextVar("reuse_enabled", default=False)
 TTL = 120
 CORE = frozenset(
-    "prepare_remix save_remix register_copy remix_status inspect_set style project_recap new_destination clip_notes "
+    "prepare_remix save_remix finish_check remove_retired register_copy remix_status inspect_set style project_recap new_destination clip_notes "
     "listen listen_preview hear compose_batch try_mute try_clip_mute try_velocity_ramp try_edit_notes try_instrument "
     "try_midi try_effect measure device_parameters parameter_scale try_parameter decision rollback".split()
 )
 
 
 def input_schema(value):
-    """Drop titles, null branches and closed-object flags from the advertised schema.
+    """Drop titles, null branches, closed-object flags and false defaults.
 
-    Field names stay. The server still validates against the full model.
+    Field names stay, and an optional switch is off unless given. The server still validates against the full model.
     """
     if isinstance(value, list):
         return [input_schema(v) for v in value]
@@ -39,7 +39,7 @@ def input_schema(value):
     for k, child in value.items():
         if (
             k == "title"
-            or (k == "default" and child is None)
+            or (k == "default" and (child is None or child is False))
             or (k == "additionalProperties" and child is False)
         ):
             continue
@@ -111,6 +111,15 @@ class CompactServer(MCPServer):
                         value, ensure_ascii=False, separators=(",", ":")
                     )
         return result
+
+
+def build(folder):
+    """A short name for the code in a folder, to notice an update under a running server."""
+    h = hashlib.sha256()
+    for path in sorted(Path(folder).glob("*.py")):
+        if not path.name.startswith("test_"):
+            h.update(path.name.encode() + path.read_bytes().replace(b"\r", b""))
+    return h.hexdigest()[:8]
 
 
 def recap(folder, limit, brief):
@@ -322,6 +331,9 @@ def take_summary(take):
         full_scale=r["requested"]["at_full_scale"],
         rms=r["requested"]["rms_dbfs"],
     )
+    if tail := r["capture_beats"][1] - r["requested_beats"][1]:
+        span = r["requested_beats"][1] - r["requested_beats"][0]
+        result["tail_s"] = round(result["audio_s"] * tail / span, 3)
     if any(take.get("cleanup", {}).values()):
         result["cleanup"] = take["cleanup"]
     return result

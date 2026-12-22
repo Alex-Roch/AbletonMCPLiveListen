@@ -20,6 +20,27 @@ AMLL starts with `remix_status(overview=true)`. Inspection alone never makes a c
 - For a standalone Python launch, use the setup variables below, including the same `AMLL_RUNS` as Codex, then run `& $python -B .\app\companion.py remix`. Disconnect other bridge clients first. A retry can reuse an unopened, byte-identical reservation.
 - For unsaved work, an unrecognized title or a separate project, use `new_destination` and Live **Save As** to the returned path. Verify the resulting session before continuing. For a duplicate you already made in Explorer, open it before editing and supply the absolute original and copy paths to `register_copy`. The files must still have identical bytes.
 
+## Finish a remix
+
+Call `save_remix`, then `finish_check`. It compares the last save with the untouched original and returns only what is still open:
+
+- **ducking**: a sidechained device that is now off, a trigger track that is muted or runs out of clips, and new tracks outside the ducked group. The Live API does not show a plug-in's sidechain source, so this comes from the saved file.
+- **switched_off**: other devices that were on in the original
+- **muted_leftovers** and **retired**: tracks that no longer play
+- **missing_in_repeats**: layers absent where most of an earlier eight-bar block returns. Gaps the original already had are left out.
+- **unclear_names**: new tracks whose name says nothing about their role
+- **soloed**, **pending** and **unsaved**
+
+Each point can be deliberate, so nothing is blocked or changed. The owner's style lines come back with it. AMLL does not judge them. Bass placement, for example, is left to the agent and the style file.
+
+**Retiring a replaced track.** `{"op":"retire","track":"Old drums"}` in `compose_batch` mutes the track or group, colors it grey and puts `(old)` before its name. It rolls back like any other edit. A track that triggers a sidechain is refused.
+
+**Removing retired tracks.** `remove_retired` saves the copy, writes `<name> complete.als` beside it, checks that file and then deletes the retired tracks and saves again. It refuses when another track still takes a signal from one of them. Tracks the original already named `(old)` are never touched. Earlier tickets cannot be rolled back afterwards. Open the complete version to get everything back.
+
+`save_remix(from_start=true)` puts playback at bar 1 before saving.
+
+**After an update.** `remix_status` compares the running code with the installed files and returns `restart_needed` when they differ. Quit the agent app fully and start a new session.
+
 ## Faster composing, arranging and measuring
 
 Checked in Live 12.4 on a 20-track copy. See the [listening log](../LISTENING.md#held-plans-section-copies-and-displayed-values).
@@ -199,7 +220,7 @@ Use `device_parameters(track=8,device=0,brief=true)` for index, name, value, dis
 
 Both `device_parameters` and `clip_notes` return a `revision` on paged reads. Pass it as `since` with the same arguments. Live is read again on every call. When `delta=true`, update the previous page by parameter index or note ID. Empty rows mean nothing changed on that page. When `delta=false`, replace the whole page. Changes in target, query, layout, page membership or total count trigger a full page. Only the last 16 revisions are held per connection. Request `detail=true` to bypass paging. Revisions never authorize edits or determine audio reuse.
 
-The full 58-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 26 tools covering copy protection, lasting preferences, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
+The full 60-tool catalog is the default. For dedicated MIDI writing and basic mixing sessions, add `AMLL_PROFILE = 'core'` inside the existing `env = { ... }` table of `[mcp_servers.ableton_live]` and start a fresh Codex session. This advertises 28 tools covering copy protection, lasting preferences, the closing check, composition, listening, measuring, MIDI, stock instruments and effects, parameter edits, decisions and rollback. Remove the variable for specialist sample, plug-in, preset, automation, MPE and streaming tools. Finish pending decisions before switching. The profile changes discovery only and is not an access control.
 
 ### Performance benchmark
 

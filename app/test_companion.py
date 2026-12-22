@@ -223,7 +223,7 @@ def test_stdio():
                 ):
                     rows = schema["properties"]["notes"]["items"]["anyOf"]
                     compact = next(r for r in rows if r.get("type") == "array")
-                    assert compact["items"]["type"] == "number"
+                    assert {"type": "number"} in compact["items"]["anyOf"]
                     assert compact["minItems"] == compact["maxItems"] == 4
                 assert {
                     "compose_batch",

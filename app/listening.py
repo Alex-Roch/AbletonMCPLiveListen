@@ -40,16 +40,22 @@ class Range:
     tail: float = 0  # beats of subsequent context
 
     def __post_init__(self):
+        require(self.bar >= 1, f"bar counts from 1, got {self.bar}")
         require(
-            self.bar >= 1
-            and 1 <= self.bars <= 16
-            and 0 <= self.pre <= 4
-            and 0 <= self.tail <= 16
-            and 20 <= self.bpm <= 999
-            and all(0 < n <= 64 for n in self.meter),
-            "Bad range",
+            1 <= self.bars <= 16,
+            f"Record 1 to 16 bars at a time, got {self.bars}. Hear a longer passage in parts",
         )
-        require(self.seconds(self.length) <= 65, "Use a shorter checkpoint")
+        require(0 <= self.pre <= 4, f"pre takes 0 to 4 bars, got {self.pre:g}")
+        require(0 <= self.tail <= 16, f"tail takes 0 to 16 beats, got {self.tail:g}")
+        require(
+            20 <= self.bpm <= 999 and all(0 < n <= 64 for n in self.meter),
+            "Unsupported tempo or meter",
+        )
+        seconds = self.seconds(self.length)
+        require(
+            seconds <= 65,
+            f"This lasts {seconds:.0f} s with its lead-in and tail. Stay within 65 s",
+        )
 
     @property
     def measure(self):

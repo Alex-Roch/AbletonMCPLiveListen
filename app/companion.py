@@ -47,6 +47,7 @@ import tap
 import audio_clips
 import measure as measuring
 import samplers
+import handover
 import styling
 import versions
 import live_files
@@ -61,6 +62,7 @@ PROGRAM = "Ableton MCP Live Listen (AMLL)"
 RUNS = Path(
     os.getenv("AMLL_RUNS") or os.getenv("GLASS_STEPS_RUNS", str(WORK / "sessions"))
 )
+BUILD = efficient.build(HERE)
 client = None
 lock = asyncio.Lock()
 
@@ -322,15 +324,59 @@ async def open_copy(token, dest, digest):
 
 
 @app.tool()
-async def save_remix(session: str) -> dict:
-    """Save the stopped verified working copy in Live, including any unsaved work. No pending edits. Use before reading automation or expression targets."""
+async def save_remix(session: str, from_start: bool = False) -> dict:
+    """Save the stopped verified working copy in Live, including any unsaved work. No pending edits. Use before reading automation or expression targets. from_start=true puts playback at bar 1 first, for a finished song."""
     async with lock:
         b = bind(live(), session)
         require(not pending(b), "Finish the current audition before saving")
+        if from_start:
+            for field in ("current_song_time", "start_time"):
+                edits.set_value(b, "live_set", 0.0, field)
         before = checksum(b.expected)
         digest = await live_files.checkpoint(b, before)
         bind(b, session)
         return dict(path=str(b.expected), set_sha=digest, changed=digest != before)
+
+
+@app.tool()
+async def finish_check(session: str) -> dict:
+    """Read-only list of loose ends in the last save against the original: ducking, devices switched off, muted leftovers, layers missing from repeats, unclear names. Save first. Fix or explain each point, and check the returned style lines too."""
+    async with lock:
+        b = bind(live(), session)
+        source = reservation(session)[1].get("source")
+        require(source, "This copy has no original to compare with")
+        dirty = live_files.window(b.expected)[2]
+        found = handover.compare(handover.load(source), handover.load(b.expected))
+        solo = [
+            t["name"]
+            for t in b.get("live_set tracks", "name solo")
+            if t["solo"] is True
+        ]
+        if solo:
+            found["soloed"] = solo
+        if waiting := pending(b):
+            found["pending"] = waiting
+        if dirty:
+            found["unsaved"] = "Newer changes are not in this check. Use save_remix"
+        return dict(
+            open_points=found,
+            **styling.current(RUNS),
+            next_step="Fix or explain each point. Then remove_retired if tracks are retired, and save_remix(from_start=true).",
+        )
+
+
+@app.tool()
+async def remove_retired(session: str) -> dict:
+    """At the end only: save, keep a complete version beside the copy, then delete tracks retired with compose_batch. Earlier tickets can't be rolled back afterwards."""
+    async with lock:
+        b = bind(live(), session)
+        require(not pending(b), "Finish the current audition first")
+        source = reservation(session)[1].get("source")
+        require(source, "This copy has no original to compare with")
+        result = await handover.remove(b, source, checksum)
+        b.plans = None
+        bind(b, session)
+        return result
 
 
 @app.tool()
@@ -402,7 +448,13 @@ async def remix_status(overview: bool = False) -> dict:
                             pending=pending(b),
                             next_step="Verified saved copy. Inspect and hear before editing.",
                         )
+        if efficient.build(HERE) != BUILD:
+            result["restart_needed"] = (
+                "AMLL was updated after this session started. Ask the user to quit and "
+                "reopen the agent app. Until then you are using the old version."
+            )
         if state:
+            result["build"] = BUILD
             result["overview"] = efficient.overview(
                 state, b.get("live_set tracks", "is_frozen")
             )
@@ -581,7 +633,7 @@ async def compose_batch(
     bars: int = 2,
     apply: bool = False,
 ) -> dict:
-    """Compose without recording or mix one A/B pair (bar,bars). Dry run holds the plan. Write it by calling with request_id and revision alone. apply=true checks and writes in one call. Put clones first. track is a zero-based pre-batch index, an earlier alias or a unique track name. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes, or [[60,64,67],0,4,80] for a chord. Drums: grid={"36":"x...x...","42":"x.o.X.o."}, step in quarter notes, rows repeat to fill the clip. copy repeats clips from bar..bar+bars-1 at to_bar, times in a row, on tracks (default all) into empty bars. Patch by note IDs. Controls take a name, with index if ambiguous, and raw value or display ("800 Hz"). Volume, pan and sends take raw numbers or text ("-6 dB", "25L"). Set tempo BPM (compose only), solo boolean. Listen after composing. Rollback via ticket in unchanged Set. Mix needs hear + decision."""
+    """Compose without recording or mix one A/B pair (bar,bars). Dry run holds the plan. Write it by calling with request_id and revision alone. apply=true checks and writes in one call. Put clones first. track is a zero-based pre-batch index, an earlier alias or a unique track name. Clone track/group with clips=all or empty and automation=preserve. session_clips defaults to clips. Frozen requires all. member_aliases maps new aliases to original child indices. Part uses instrument + alias or track. Bars 1-based. Notes [pitch,start,duration,velocity] in clip-relative quarter notes, or [[60,64,67],0,4,80] for a chord. Drums: grid={"36":"x...x...","42":"x.o.X.o."}, step in quarter notes, rows repeat to fill the clip. copy repeats clips from bar..bar+bars-1 at to_bar, times in a row, on tracks (default all) into empty bars. Patch by note IDs. Controls take a name, with index if ambiguous, and raw value or display ("800 Hz"). Volume, pan and sends take raw numbers or text ("-6 dB", "25L"). Set tempo BPM (compose only), solo boolean. Listen after composing. Rollback via ticket in unchanged Set. retire mutes, greys and labels a replaced track or group. Mix needs hear + decision."""
     async with lock:
         b = bind(live(), session)
         return await composition.run(
@@ -1688,7 +1740,13 @@ async def listen_preview(
     if solo is not None:
         summary.update(solo=solo, restored=True)
     try:
-        audio = await hear(session, take=summary["take"], offset=offset, blocks=blocks)
+        audio = await hear(
+            session,
+            take=summary["take"],
+            offset=offset,
+            blocks=blocks,
+            file="with-tail.wav" if summary.get("tail_s") else "range.wav",
+        )
     except Exception as exc:
         summary.update(
             audio_error=str(exc),
