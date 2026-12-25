@@ -33,6 +33,19 @@ def inside(clips, span, label, measure):
     return found, crossing
 
 
+def spans(clips):
+    return [(c["start_time"], c["end_time"]) for c in clips]
+
+
+def free(held, wanted):
+    """Whether Live can place clips there. It would silently cut or replace others."""
+    return all(
+        end <= left + EPS or start >= right - EPS
+        for start, end in held
+        for left, right in wanted
+    )
+
+
 def read(b, track_id):
     clips = b.get(f"id {track_id} arrangement_clips", CLIP)
     track_ops.content(b, clips)
@@ -139,6 +152,13 @@ def duplicate(b, step):
     jobs = [
         (s, s["start"] + shift) for shift in spec["shifts"] for s in spec["sources"]
     ]
+    require(
+        free(
+            spans(before["clips"]),
+            [(at, at + s["end"] - s["start"]) for s, at in jobs],
+        ),
+        "Another clip is in the way of the copies",
+    )
     try:
         with upstream.playhead_put_back(), upstream.arms_put_back():
             for i in range(0, len(jobs), BATCH):

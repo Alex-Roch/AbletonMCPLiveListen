@@ -186,6 +186,38 @@ def test_keep_puts_one_in_place_and_rolls_back(lead):
     assert call("rollback")["verified"] and b.fingerprint() == stamp
 
 
+def test_keep_again_after_rolling_back(lead):
+    b, sim, call, index, tool, log = lead
+    result, _ = tool(track=index, options=[dict(name="Drift"), dict(name="Meld")])
+    stamp, count = b.fingerprint(), len(sim.song.tracks)
+    for keep, name in ("B", "Drift"), ("C", "Meld"), ("B", "Drift"), ("B", "Drift"):
+        kept, _ = tool(ticket=result["ticket"], keep=keep)
+        assert sim.song.tracks[index + 1].devices[0].name == name
+        # The same call twice, as after a timeout, must not add a second track.
+        assert tool(ticket=result["ticket"], keep=keep)[0]["ticket"] == kept["ticket"]
+        assert len(sim.song.tracks) == count + 1
+        assert call("rollback")["verified"] and b.fingerprint() == stamp
+
+
+def test_keep_again_after_a_failure(lead, monkeypatch):
+    b, sim, call, index, tool, log = lead
+    result, _ = tool(track=index, options=[dict(name="Drift")])
+    stamp, send, failed = b.fingerprint(), b.send_command, []
+
+    def once(kind, params, **kw):
+        if "duplicate_track" in str(params) and not failed:
+            failed.append(1)
+            raise ConnectionError("one hiccup")
+        return send(kind, params, **kw)
+
+    monkeypatch.setattr(b, "send_command", once)
+    with pytest.raises(ToolError, match="one hiccup"):
+        tool(ticket=result["ticket"], keep="B")
+    assert b.fingerprint() == stamp
+    assert tool(ticket=result["ticket"], keep="B")[0]["verified"]
+    assert sim.song.tracks[index + 1].devices[0].name == "Drift"
+
+
 def test_failed_recording_restores_the_set(lead, monkeypatch):
     b, sim, call, index, tool, log = lead
     stamp = b.fingerprint()

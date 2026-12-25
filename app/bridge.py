@@ -26,6 +26,9 @@ TIMES = "start_time end_time start_marker end_marker loop_start loop_end".split(
 # tracks and clips a scan still has to read. populate never needs these by ID.
 UNNUMBERED = (" parameters", " warp_markers")
 
+STOP_S = 60  # how long to keep trying to stop a take when Live has stalled
+RETRY_S = 0.5
+
 
 def read(path, fields, ids=True):
     params = dict(path=path, properties=fields.split())
@@ -176,15 +179,20 @@ class Bridge:
 
     def send_command(self, kind, params, **kwargs):
         """Intercept the pinned server's commands without forking the Remote Script."""
-        require(
-            self.client.sock is not None,
-            "Lost Live connection. Inspect before retrying.",
-        )
         steps = (
             params.get("commands", [])
             if kind == "batch"
             else [dict(type=kind, params=params)]
         )
+        if self.client.sock is None:
+            # While a take runs, only its stop may reach Live again. Removing the
+            # recorders or arming tracks before that would record over the song.
+            stopping = any(x["params"].get("method") == "stop_playing" for x in steps)
+            require(
+                self.taking and (stopping or not self.owns_transport),
+                "Lost Live connection. Inspect before retrying.",
+            )
+            self.reconnect(STOP_S if stopping else 0)
         if self.parts:
             for name, part in self.parts.items():
                 if kind == "lom_get" and params == dict(
@@ -300,6 +308,20 @@ class Bridge:
                     if items:
                         self.temp[homes[step["params"]["path"]]] = items[-1]
         return result
+
+    def reconnect(self, patience):
+        """Reach the same running Live again after it stopped answering in a take."""
+        deadline = time.monotonic() + patience
+        while not self.client.connect():
+            require(
+                time.monotonic() < deadline,
+                "Lost Live connection. Inspect before retrying.",
+            )
+            time.sleep(RETRY_S)
+        if connection.session_token() != self.launch:
+            # Object IDs start over, so a recorder's could now be a track of the song.
+            self.client.disconnect()
+            require(False, "Live restarted during the take. Inspect before retrying.")
 
     def route(self, params):
         """Point a recorder at its track by position, since tracks may share a name."""
@@ -592,6 +614,8 @@ class Bridge:
                 and undo["before"] == after,
                 "Conflict. Do not overwrite subsequent edits.",
             )
+            if "undoes" not in undo:  # undoing an undo makes the edit again
+                tx["undoes"] = undo["ticket"]
         ticket = uuid.uuid4().hex
         save(self.folder / (ticket + ".json"), tx)
         require(
@@ -623,6 +647,7 @@ class Bridge:
     def revert(self, ticket):
         token = uuid.UUID(ticket).hex
         tx = json.loads((self.folder / (token + ".json")).read_text())
+        tx["ticket"] = token
         if tx["note_id"] is None:
             return self.change(
                 tx["track"], tx["clip"], None, tx["before"]["clip"]["muted"], tx
@@ -630,7 +655,12 @@ class Bridge:
         note = next(n for n in tx["before"]["notes"] if n["note_id"] == tx["note_id"])
         return self.change(tx["track"], tx["clip"], tx["note_id"], note["mute"], tx)
 
-    def verify_restore(self, before):
+    def verify_restore(self, before, strict=True):
+        """Put the view back and compare. strict=False accepts one Live cannot restore.
+
+        Detail View cannot be closed from here, for one. After an undo the music
+        is what counts, so a clip the user has opened since may stay open.
+        """
         now = self.state()
         check_copy(now["song"], self.expected)
         # Do not impose old mixer/routing on a possible human edit.
@@ -674,6 +704,8 @@ class Bridge:
         for key in ("current_song_time", "start_time"):
             if abs(before["song"][key] - now["song"][key]) < 0.001:
                 now["song"][key] = before["song"][key]
+        if not strict:
+            now["view"] = before["view"]
         moved = list(changes(stable(before), stable(now)))
         require(
             stable(before) == stable(now),
@@ -772,6 +804,7 @@ class Bridge:
         self.pre_ids = {t["$id"] for t in before["tracks"]}
         self.song_id = before["song"]["$id"]
         self.owns_transport = False
+        self.launch = connection.session_token()
         self.taking = True
         # The companion serializes capture on its one upstream connection.
         # Check duration and stability after recorder removal on Windows.
@@ -793,6 +826,13 @@ class Bridge:
             extended_tools.SETTLE_S = previous_settle
             self.taking = False
             with anyio.CancelScope(shield=True):
+                require(
+                    not self.owns_transport,
+                    "Live stopped answering during a take and may still be recording. "
+                    "Stop it in Live, delete the tracks named MCP Rec and arm your own "
+                    "again. Then call remix_status, and rollback if a trial edit is "
+                    "still there.",
+                )
                 save(run / "after.json", self.state())
                 self.verify_restore(before)
                 self.composed_view = None

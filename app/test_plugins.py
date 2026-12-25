@@ -199,7 +199,7 @@ def test_retry_after_owned_track_removed(monkeypatch):
         song=lambda: {"$id": 3},
         get=lambda *a: [{"$id": 7}],
         state=lambda: copy.deepcopy(state),
-        verify_restore=lambda s: state.update(s),
+        verify_restore=lambda s, strict: state.update(s),
         fingerprint=lambda **kw: "orig"
         if kw.get("expected_view", state["view"]) == tx["view"]
         else "other",

@@ -298,6 +298,33 @@ def test_names_and_display_values(session):
         call(operations=[dict(op="set", track=name, field="volume", value="40 dB")])
 
 
+@pytest.mark.parametrize("track", [None, "lead"])
+def test_index_and_name_must_agree(session, track):
+    """The new track is only checked once it exists, while the batch writes."""
+    b, sim, call = session
+    lead = write(call, [PART], "part")["aliases"]["lead"]
+    rows = b.get(f"live_set tracks {lead} devices 0 parameters", "name value")
+    at = [r["name"] for r in rows].index("Volume")
+    stamp = b.fingerprint()
+
+    def ops(name):
+        p = dict(index=at, name=name, display="-20 dB")
+        change = dict(op="controls", device=0, parameters=[p])
+        if track:
+            return [dict(PART, bar=9), dict(change, track=track)]
+        return [dict(change, track=lead)]
+
+    wrong = "is 'Volume', not 'Filter Freq'"
+    if track:
+        r = call(operations=ops("Filter Freq"), request_id="bad", apply=True)
+        assert wrong in r["error"] and "Verified restored" in r["recovery"], r
+    else:
+        with pytest.raises(ToolError, match=wrong):
+            call(operations=ops("Filter Freq"), request_id="bad", apply=True)
+    assert b.fingerprint() == stamp
+    write(call, ops("Volume"), "good")
+
+
 def test_display_search_reads_only():
     sent = []
 

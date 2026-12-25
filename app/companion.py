@@ -1530,9 +1530,15 @@ def latest_change(b):
         for p in b.folder.glob("*.json")
         if len(p.stem) == 32 and set(p.stem) <= set("0123456789abcdef")
     ]
+    undone = set()
     for p in sorted(edits_made, key=lambda p: p.stat().st_mtime_ns, reverse=True):
-        if not reversed_already(p.stem):
+        if p.stem in undone or reversed_already(p.stem):
+            continue
+        # Undoing a mute is recorded as an edit too, naming the one it undid.
+        undoes = json.loads(p.read_text(encoding="utf8")).get("undoes")
+        if undoes is None:
             return p.stem
+        undone.add(undoes)
     require(False, "No change left to roll back")
 
 

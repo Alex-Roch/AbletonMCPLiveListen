@@ -117,7 +117,7 @@ How it works: each part is split into 0.1 s moments and nine frequency ranges wi
 
 **Measure a take.** `measure(take=...)` returns loudness, true peak, dynamics, band balance and stereo from a recording you already have. `measure(ticket=...)` shows A and what B changed. `reference` accepts a local audio file and adds EQ Eight suggestions. Nothing plays and nothing leaves the computer. Measure a take before the next listen, because older takes are released.
 
-**Shorter calls.** `session` defaults to the open verified copy. `rollback()` without a ticket reverts the latest change.
+**Shorter calls.** `session` defaults to the open verified copy. `rollback()` without a ticket reverts the latest change still in place. Calling it again goes one step further back. A clip you have opened since may stay open in Live.
 
 ## Compose an editable section
 
@@ -192,7 +192,7 @@ The bridge compares exposed controls, samples, timing and content. Hidden plug-i
 
 Up to 32 operations and 64 expanded steps per request. The revision covers the request, open Set identity, file metadata, visible state and input sample fingerprints. Inspect target indices and names, especially for duplicate names. Keep hands off Live. Browser availability, opaque plug-in state and concurrent UI actions limit what can be checked in advance.
 
-**Recovery**. A local request claim and per-step inverse records precede writes. A timeout retry must reuse the same request ID and payload. A historical receipt is evidence of the previous attempt. Recheck current state. A stale plan requires another dry run. For a failed step, read `recovery`. AMLL tries to reverse verified steps in reverse order. A disconnect or incomplete write can leave partial changes. Stop on uncertainty and inspect the ticket, journal and working copy. Only retry a corrected plan with a new ID after checking recovery. Rollback depends on unchanged objects in the same open Set and does not survive a reload. Save accepted work with `save_remix`.
+**Recovery**. A local request claim and per-step inverse records precede writes. A timeout retry must reuse the same request ID and payload. A historical receipt is evidence of the previous attempt. Recheck current state. A stale plan requires another dry run. For a failed step, read `recovery`. AMLL tries to reverse verified steps in reverse order. A disconnect or incomplete write can leave partial changes. If Live stalls during a take, AMLL keeps trying to stop it for a minute and only then removes its recorders and arms your tracks again. If Live takes longer than that, stop it yourself, delete the tracks named `MCP Rec`, arm your own tracks again and call `rollback` if a trial edit is still there. Stop on uncertainty and inspect the ticket, journal and working copy. Only retry a corrected plan with a new ID after checking recovery. Rollback depends on unchanged objects in the same open Set and does not survive a reload. Save accepted work with `save_remix`.
 
 **Scope**. Use existing specialist tools separately for plug-in loads, presets, automation and expression. Locators and destructive range replacement remain outside this batch API. The [reversible study benchmark](../app/benchmark_composition.py) uses project samples and a stock synth. Set `AMLL_RUNS` as below, disconnect other clients, open a disposable verified 120 BPM 4/4 Study with the required tracks and run `& $python -B .\app\benchmark_composition.py --test-copy SESSION`. See [measured results and fixture requirements](../LISTENING.md).
 

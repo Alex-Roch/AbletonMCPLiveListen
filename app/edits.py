@@ -184,12 +184,16 @@ def prepare(b, spec, span):
     return dict(track=t, device=info["device"], parameter=p)
 
 
-def usable(p, v, name):
-    """Say which check a control failed, with what would have worked."""
+def identify(p, name):
     require(
         p["name"] == name,
         f"Index {p.get('index')} is '{p['name']}', not '{name}'. Read device_parameters again",
     )
+
+
+def usable(p, v, name):
+    """Say which check a control failed, with what would have worked."""
+    identify(p, name)
     require(p["is_enabled"] is True, f"{name} is disabled in the device's current mode")
     require(
         p["automation_state"] == 0,
@@ -584,8 +588,11 @@ def verify_inverse(b, tx):
     view = tx.get("live_view", tx["view"])
     if current["view"] != view:
         current["view"] = view
-        b.verify_restore(current)
-    require(b.fingerprint() == tx["initial"], "Check restored state in the copy")
+        b.verify_restore(current, strict=False)
+        require(
+            b.fingerprint(expected_view=tx["view"]) == tx["initial"],
+            "Check restored state in the copy",
+        )
     return dict(restored=tx["spec"]["kind"], verified=True)
 
 
@@ -756,7 +763,7 @@ async def complete(b, ticket, expected, abort=False, preset=False):
     if abort:
         state = b.state()
         state["view"] = tx["view"]
-        b.verify_restore(state)
+        b.verify_restore(state, strict=False)
         result = dict(decision="revert", rollback=restore(b, tx))
         save(b.folder / (ticket + "-decision.json"), result)
         return result

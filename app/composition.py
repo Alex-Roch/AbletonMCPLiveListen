@@ -342,8 +342,9 @@ def resolve_parameter(b, spec, track=None):
     rows = edits.parameters(b, index, spec["device"])["parameters"]
     if spec["parameter"] is None:
         spec["parameter"] = edits.named(rows, spec["name"])
+        spec["name"] = rows[spec["parameter"]]["name"]
     row = edits.at(rows, spec["parameter"])
-    spec["name"] = row["name"]
+    edits.identify(row, spec["name"])
     if "value" not in spec:
         spec["value"] = units.resolve(b, edits.ref(row), row, spec["display"])
 
@@ -376,15 +377,18 @@ def plan_clear(b, song, item, index, tracks, order, intervals, gone, stores, spe
     intervals[index] = [
         (c["start_time"], c["end_time"]) for c in clips if c not in found
     ]
-    # Two sections of one track never overlap, so one (old) track holds both.
+    # Two sections of one track never overlap, so one (old) track holds both,
+    # unless it was there before and still has older clips in these bars.
     store = stores.get(index)
     new = False
-    if store is None:
-        store = placing.spot(b, tracks, index, found, stores.values())
+    if store is None or not arrange.free(intervals[store], arrange.spans(found)):
+        store = placing.spot(b, tracks, index, found, stores.values(), intervals)
         if store is None:
             new, store = True, len(order)
             order.append(store)
+            intervals[store] = []
         stores[index] = store
+    intervals[store].extend(arrange.spans(found))
     return dict(
         kind="clear",
         track=index,
@@ -506,7 +510,8 @@ def plan_copy(b, song, item, tracks, aliases, intervals, gone):
                         for start, end in held
                     ),
                     f"{row['name']} already has a clip around bar "
-                    f"{left / span.measure + 1:g}. Choose empty bars",
+                    f"{left / span.measure + 1:g}. Choose empty bars"
+                    + ("" if item.tracks else " or list the tracks to copy"),
                 )
                 held.append((left, right))
         out.append(
@@ -1078,6 +1083,7 @@ def only_planned(before, after, steps):
             for t in state["tracks"] + state["returns"]:
                 for k in ROUTES:
                     t.pop(k, None)
+    untitled = {t["$id"] for t in before["tracks"] if AUTO_NAME.match(t["name"])}
     if inserted:
         for state in (before, after):
             for t in state["tracks"]:
@@ -1118,7 +1124,7 @@ def only_planned(before, after, steps):
         elif kind in ("midi", "copy", "hits"):
             mine = step.get("owned_clips") or [step["clip"]]
             y["clips"] = [c for c in y["clips"] if c["$id"] not in mine]
-            if AUTO_NAME.match(x.get("name", "")):  # the first clip can name the track
+            if owner in untitled:  # the first clip can name the track
                 x.pop("name", None)
                 y.pop("name", None)
     for key in ("song", "returns", "main"):
@@ -1339,6 +1345,24 @@ def commit_step(b, step):
     return out
 
 
+RESTORED = "Verified restored."
+
+
+def receipt(b, request_id):
+    """Where a request keeps its records, one file per suffix."""
+    ticket = uuid.uuid5(uuid.UUID(b.folder.parent.name), request_id).hex
+    return ticket, lambda suffix: b.folder / (ticket + suffix + ".json")
+
+
+def undone(b, request_id):
+    """Whether a request was submitted and none of it is in the Set any more."""
+    _, record = receipt(b, request_id)
+    if record("-failure").exists():
+        failed = json.loads(record("-failure").read_text(encoding="utf8"))
+        return failed["recovery"].startswith(RESTORED)
+    return record("-rollback").exists()
+
+
 async def run(
     b,
     operations,
@@ -1356,11 +1380,7 @@ async def run(
         request_id.strip() and len(request_id) <= 80,
         "Use a unique request_id, up to 80 characters",
     )
-    ticket = uuid.uuid5(uuid.UUID(b.folder.parent.name), request_id).hex
-
-    def record(suffix):
-        return b.folder / (ticket + suffix + ".json")
-
+    ticket, record = receipt(b, request_id)
     plans = getattr(b, "plans", None)
     if plans is None:
         plans = b.plans = OrderedDict()
@@ -1594,7 +1614,7 @@ async def run(
                     tx["state"] = digest(now)
                     tx["colors"] = planned_colors(b, tx)
                 restore(b, tx)
-                recovery = "Verified restored. Correct plan and use a new request ID."
+                recovery = f"{RESTORED} Correct plan and use a new request ID."
             except Exception as conflict:
                 recovery = f"Partial or uncertain state. Stop and inspect {ticket} before editing: {conflict}"
             error = dict(

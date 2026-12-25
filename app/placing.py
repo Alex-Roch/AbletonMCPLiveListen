@@ -22,8 +22,11 @@ LOOSE = 1e-4  # beats. Unwarped audio stores its length in seconds
 MOST = 256
 
 
-def spot(b, tracks, index, found, claimed):
-    """An "(old)" track that already holds this track's material and has room."""
+def spot(b, tracks, index, found, claimed, intervals):
+    """An "(old)" track that already holds this track's material and has room.
+
+    intervals has what each track holds by then, where this batch changes it.
+    """
     name = store_name(tracks[index]["name"])
     for i, row in enumerate(tracks):
         if (
@@ -36,22 +39,17 @@ def spot(b, tracks, index, found, claimed):
             or b.get(edits.ref(row), "mute")["mute"] is not True
         ):
             continue
-        held = b.get(edits.ref(row) + " arrangement_clips", CLIP)
-        if free(held, [(c["start_time"], c["end_time"]) for c in found]):
+        held = intervals.get(i)
+        if held is None:
+            held = arrange.spans(b.get(edits.ref(row) + " arrangement_clips", CLIP))
+        if arrange.free(held, arrange.spans(found)):
+            intervals[i] = held
             return i
     return None
 
 
 def store_name(name):
     return name if name.startswith(OLD) else (OLD + name)[:64]
-
-
-def free(clips, spans):
-    return all(
-        c["end_time"] <= left + EPS or c["start_time"] >= right - EPS
-        for c in clips
-        for left, right in spans
-    )
 
 
 def copies(b, track, jobs):
@@ -131,6 +129,10 @@ def clear(b, step):
     old = [c for c in before["clips"] if c["$id"] in moving]
     tempo = b.song()["tempo"]
     held = before.get("store", {}).get("clips", [])
+    require(
+        arrange.free(arrange.spans(held), arrange.spans(old)),
+        "Another clip is in the way on the (old) track",
+    )
     with upstream.playhead_put_back(), upstream.arms_put_back():
         try:
             store = (
@@ -357,7 +359,10 @@ def hit(b, step):
             natural = model["end_time"] - model["start_time"]
             wanted = lengths(at, natural, spec["end"])
             require(
-                free(before["clips"], [(t, t + n) for t, n in zip(at, wanted)]),
+                arrange.free(
+                    arrange.spans(before["clips"]),
+                    [(t, t + n) for t, n in zip(at, wanted)],
+                ),
                 "Another clip is in the way. Clear the section first",
             )
             fits = [t for t in at if t + natural <= spec["end"] + LOOSE]

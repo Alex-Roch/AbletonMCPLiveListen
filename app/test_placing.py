@@ -17,7 +17,7 @@ import composition
 import placing
 import sounds
 from test_agent_workflow import clips, enabled, spans, write
-from test_composition import PART, session
+from test_composition import CLONE, PART, clone_session, session
 
 SR = 44100
 
@@ -264,3 +264,121 @@ def test_live_may_name_an_untitled_track_after_its_first_hit(kick, monkeypatch):
         dict(op="hits", track=ops[0]["track"], bar=1, bars=1, grid=g) for g in ("x",)
     ]
     write(call, ops, "again")
+
+
+@pytest.mark.parametrize("bars", [(2, 1), (1, 2)])
+def test_a_second_section_never_covers_older_clips(kick, bars):
+    b, sim, call, index, file = kick
+    write(call, [dict(op="clear", track="Thump", bar=1, bars=1)], "a")
+    write(
+        call,
+        [dict(op="hits", track="Thump", bar=1, bars=1, grid="x", path=str(file))],
+        "again",
+    )
+    older = b.scan()["tracks"][index + 1]["clips"]
+    write(call, [dict(op="clear", track="Thump", bar=n, bars=1) for n in bars], "b")
+    kept = b.scan()["tracks"][index + 1]["clips"]
+    assert [c for c in older if c not in kept] == []
+    assert sum(len(clips(b, i)) for i in (index, index + 1, index + 2)) == 32
+    assert call("rollback")["verified"]
+    assert b.scan()["tracks"][index + 1]["clips"] == older
+
+
+def test_copy_never_covers_clips_cleared_in_the_same_batch(kick):
+    b, sim, call, index, file = kick
+    write(call, [dict(op="clear", track="Thump", bar=1, bars=1)], "a")
+    write(
+        call,
+        [dict(op="hits", track="Thump", bar=1, bars=1, grid="x.", path=str(file))],
+        "again",
+    )
+    stamp = b.fingerprint()
+    ops = [
+        dict(op="clear", track="Thump", bar=2, bars=1),
+        dict(op="copy", bar=1, bars=1, to_bar=2),
+    ]
+    with pytest.raises(ToolError, match="(old).*already has a clip.*list the tracks"):
+        call(operations=ops, request_id="b", apply=True)
+    assert b.fingerprint() == stamp
+    ops[1]["tracks"] = ["Thump"]
+    write(call, ops, "c")
+    assert call("rollback")["verified"]
+
+
+@pytest.mark.parametrize("op", ["copy", "clear"])
+def test_a_covered_place_is_refused_before_writing(kick, monkeypatch, op):
+    """Even if a plan let one through, no clip may be written over."""
+    b, sim, call, index, file = kick
+    write(call, [dict(op="clear", track="Thump", bar=1, bars=1)], "a")
+    write(
+        call,
+        [dict(op="hits", track="Thump", bar=1, bars=1, grid="x", path=str(file))],
+        "again",
+    )
+    held = b.scan()
+    if op == "copy":
+        spec = dict(op="copy", tracks=["Thump"], bar=1, bars=1, to_bar=9)
+        plan = composition.plan_copy
+
+        def wrong(*args):
+            out, cut = plan(*args)
+            out[0]["shifts"] = [4]
+            return out, cut
+
+        monkeypatch.setattr(composition, "plan_copy", wrong)
+    else:
+        spec = dict(op="clear", track="Thump", bar=1, bars=1)
+
+        def wrong(*args):
+            args[-1][index + 1] = []
+            return index + 1
+
+        monkeypatch.setattr(placing, "spot", wrong)
+    r = call(operations=[spec], request_id="b", apply=True)
+    assert not r["verified"] and "Verified restored" in r["recovery"], r
+    assert b.scan() == held
+
+
+@pytest.mark.parametrize("insert", ["clone", "group"])
+def test_an_untitled_track_may_be_named_in_a_batch_that_inserts_one(
+    clone_session, kick, monkeypatch, insert
+):
+    b, sim, call, index, file = kick
+    b.send_command(
+        "lom_call", dict(path="live_set", method="create_audio_track", args=[-1])
+    )
+    track = sim.song.tracks[-1]
+    track.name = "9-Audio"
+    for t in sim.song.tracks:
+        t.is_frozen, t.group_track = False, None
+    make, delete = type(track).create_audio_clip, type(track).delete_clip
+
+    def named(self, path, at):
+        self.name = "9-Kick"
+        return make(self, path, at)
+
+    def unnamed(self, clip):
+        delete(self, clip)
+        if self is track and not self.arrangement_clips:
+            self.name = "9-Audio"
+
+    monkeypatch.setattr(type(track), "create_audio_clip", named)
+    monkeypatch.setattr(type(track), "delete_clip", unnamed)
+    stamp = b.fingerprint()
+    hits = dict(op="hits", track="9-Audio", bar=1, bars=1, grid="x.", path=str(file))
+    first = CLONE
+    if insert == "group":
+        folder = sim.song.tracks[0]
+        folder.is_foldable, sim.song.tracks[1].group_track = True, folder
+        stamp = b.fingerprint()
+        first = dict(PART, group=0)
+        place = type(sim.song).create_midi_track
+
+        def inside(self, at=-1):
+            made = place(self, at)
+            self.tracks[at].group_track = folder
+            return made
+
+        monkeypatch.setattr(type(sim.song), "create_midi_track", inside)
+    write(call, [first, hits], "b")
+    assert call("rollback")["verified"] and b.fingerprint() == stamp

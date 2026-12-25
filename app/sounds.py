@@ -5,6 +5,7 @@ only the sound differs. Every option plays at the loudness of the song's own
 instrument. Nothing stays in the Set until one of them is chosen.
 """
 
+import itertools
 import json
 import math
 import uuid
@@ -386,11 +387,16 @@ async def choose(b, ticket, keep):
     if keep == "A":
         return dict(kept="A", changed=False)
     operations, intent = chosen(b, ticket, keep)
+    # Repeating a call must not add a second track. Only a choice that was
+    # rolled back, or that failed and left nothing behind, starts over.
+    request = f"keep-{ticket}-{keep}"
+    ids = (request if n == 1 else f"{request}-{n}" for n in itertools.count(1))
+    request = next(r for r in ids if not composition.undone(b, r))
     result = await composition.run(
         b,
         operations,
         intent,
-        f"keep-{ticket}-{keep}",
+        request,
         None,
         "compose",
         1,
